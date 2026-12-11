@@ -286,3 +286,12 @@ def test_by_work_non_movie_declared_alias_preserves_curated_folder():
     md = {'program_title': '別名', 'genre': 'アニメ', 'franchise': 'シリーズ_ゴジラ+モンスターバース', 'needs_review': False, 'air_date': '2024-01-01'}
     name = '金曜ロードショー「別名」.mp4'
     assert build_routed_dest_path(routes, SERIES + '\\' + name, md)[0] == SERIES + '\\整理済み\\' + name
+
+
+def test_non_movie_declared_year_month_does_not_flatten():
+    routes = movie_routes('by_work_year_month')
+    routes.movie_grouping.series[0]['works'].append({'title': '正規作品名', 'aliases': ['別名'], 'folder': '整理済み'})
+    md = {'program_title': '別名', 'genre': 'アニメ', 'franchise': 'シリーズ_ゴジラ+モンスターバース', 'needs_review': False, 'air_date': '2024-01-01'}
+    src = SERIES + r'\整理済み\2024\01\金曜ロードショー「別名」.mp4'
+    dst, _, _ = build_routed_dest_path(routes, src, md)
+    assert dst != SERIES + r'\整理済み\金曜ロードショー「別名」.mp4'
