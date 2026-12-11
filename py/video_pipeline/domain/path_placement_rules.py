@@ -452,11 +452,30 @@ def build_routed_dest_path(
         work_route, declared_title = work_match
         dst = work_route.root / safe_dir_name(declared_title, maxlen=80) / filename
         return str(dst), genre, None
-    if reason != "genre_override" and routes.contains_grouped_source(src_path_win):
-        return None, genre, "series_work_unmapped"
     explicit_genre = str(md.get("genre") or "").casefold()
     non_movie = bool(explicit_genre and explicit_genre not in ("movie", "映画"))
     animated_work = explicit_genre in ("anime", "アニメ", "アニメ/特撮")
+    # An accepted franchise is explicit membership evidence; source location alone
+    # must not pull unrelated non-movie programmes into a series.
+    if reason != "genre_override" and routes.movie_grouping and explicit_genre in ("anime", "アニメ", "アニメ/特撮", "tokusatsu", "特撮", "drama", "ドラマ"):
+        from .movie_grouping import compact
+        containing = routes.movie_grouping.series_group_containing(src_path_win, per_work_only=True)
+        franchise = str(md.get("franchise") or "")
+        title = str(md["program_title"])
+        title_key = compact(title)
+        work_dir = legacy_safe_dir_name(title, maxlen=80)
+        declared = routes.movie_grouping.resolve_placement(title, filename, True, allow_frame_fallback=False)
+        if (containing and containing[1].get("work_layout") == "by_work"
+                and franchise == containing[1].get("folder") and declared
+                and declared.folder == containing[1].get("folder") and declared.work_folder):
+            return str(containing[0] / declared.work_folder / filename), (route.genre if route else explicit_genre), None
+        if (containing and containing[1].get("work_layout") == "by_work"
+                and franchise and franchise == containing[1].get("folder")
+                and work_dir.casefold() not in ("unknown", ".", "..")
+                and not any(title_key.startswith(compact(f)) for f in routes.movie_grouping.frames)):
+            return str(containing[0] / work_dir / filename), (route.genre if route else explicit_genre), None
+    if reason != "genre_override" and routes.contains_grouped_source(src_path_win):
+        return None, genre, "series_work_unmapped"
     if reason != "genre_override" and routes.movie_grouping and (not non_movie or animated_work):
         from .movie_grouping import has_movie_evidence
         group = routes.movie_grouping.resolve_placement(
