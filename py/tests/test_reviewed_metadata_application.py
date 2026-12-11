@@ -576,3 +576,18 @@ def test_partition_reconciles_against_current_state_before_commit(tmp_path, case
         with pytest.raises(ValueError):
             apply_reviewed_metadata(store, cfg)
         assert db_state(db) == before
+
+
+def test_empty_expanded_program_review_does_not_accept_cohort(tmp_path, monkeypatch):
+    import video_pipeline.application.reviewed_metadata as module
+    store, db, cfg = fixture(tmp_path, count=1)
+    draft = Path(cfg.review_yaml_paths[0])
+    body = yaml.safe_load(draft.read_text())
+    body['hints'] = []
+    body['program_genre_overrides'] = {'Before': {'genre': 'news', 'review_note': 'checked'}}
+    draft.write_text(yaml.safe_dump(body))
+    monkeypatch.setattr(module, 'expand_program_genres', lambda *args: {})
+    result = apply_reviewed_metadata(store, cfg)
+    assert result['rows'] == 0
+    with closing(sqlite3.connect(db)) as con:
+        assert con.execute('SELECT count(*) FROM path_metadata').fetchone()[0] == 0
