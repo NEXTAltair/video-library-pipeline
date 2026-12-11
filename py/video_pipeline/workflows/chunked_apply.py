@@ -25,6 +25,10 @@ from typing import Any
 from .models import NextAction, WorkflowPhase
 
 DEFAULT_CHUNK_ROWS = 10
+# Keep the physical work in one invocation below the public tool deadline.
+# At the observed ~11 MB/s, 5 GiB takes about eight minutes, leaving ample
+# room for preflight, database receipt flushing, and variance in disk speed.
+DEFAULT_CHUNK_BYTES = 5 * 1024 * 1024 * 1024
 # Must stay well below the public tool deadline (30 min in src/platform/runtime.ts).
 DEFAULT_BUDGET_SECONDS = 20 * 60
 
@@ -101,6 +105,25 @@ def receipts_by_src(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def pending_rows(state: dict[str, Any], plan_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     done = receipts_by_src(state)
     return [row for row in plan_rows if str(row.get("src")) not in done]
+
+
+def bounded_chunk(rows: list[dict[str, Any]], max_rows: int, max_bytes: int) -> list[dict[str, Any]]:
+    """Choose a row- and byte-bounded chunk; never split a single file move."""
+    selected: list[dict[str, Any]] = []
+    total = 0
+    for row in rows:
+        if len(selected) >= max_rows:
+            break
+        size = row.get("precondition", {}).get("size_bytes", 0)
+        try:
+            size = max(0, int(size or 0))
+        except (TypeError, ValueError):
+            size = 0
+        if selected and total + size > max_bytes:
+            break
+        selected.append(row)
+        total += size
+    return selected
 
 
 def candidate_row(state: dict[str, Any], chunk_index: int) -> dict[str, Any] | None:

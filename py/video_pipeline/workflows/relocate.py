@@ -801,7 +801,9 @@ class RelocateWorkflowService:
                 return self._finalize_apply(store, run_id)
             if longest and chunked_apply.monotonic() + longest * 1.5 > deadline:
                 return self._apply_result(store, run_id, ok=True, outcome="relocate_apply_in_progress")
-            rows = pending[: self.chunk_rows]
+            rows = chunked_apply.bounded_chunk(
+                pending, self.chunk_rows, chunked_apply.DEFAULT_CHUNK_BYTES,
+            )
             index = len(state["chunks"]) + 1
             plan_p = run_dir / "apply" / "chunks" / f"chunk_{index:04d}_plan.jsonl"
             log_p = run_dir / "apply" / "receipts" / f"chunk_{index:04d}.jsonl"
