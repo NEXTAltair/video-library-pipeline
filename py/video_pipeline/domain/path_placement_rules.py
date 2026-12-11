@@ -439,6 +439,20 @@ def build_routed_dest_path(
     explicit_genre = str(md.get("genre") or "").casefold()
     non_movie = bool(explicit_genre and explicit_genre not in ("movie", "映画"))
     animated_work = explicit_genre in ("anime", "アニメ", "アニメ/特撮")
+    # An accepted franchise is explicit membership evidence; source location alone
+    # must not pull unrelated non-movie programmes into a series.
+    if routes.movie_grouping and explicit_genre in ("anime", "アニメ", "アニメ/特撮", "tokusatsu", "特撮", "drama", "ドラマ"):
+        from .movie_grouping import compact
+        containing = routes.movie_grouping.series_group_containing(src_path_win, per_work_only=True)
+        franchise = str(md.get("franchise") or "")
+        title = str(md["program_title"])
+        title_key = compact(title)
+        work_dir = legacy_safe_dir_name(title, maxlen=80)
+        if (containing and containing[1].get("work_layout") == "by_work"
+                and franchise and franchise == containing[1].get("folder")
+                and work_dir.casefold() not in ("unknown", ".", "..")
+                and not any(title_key.startswith(compact(f)) for f in routes.movie_grouping.frames)):
+            return str(containing[0] / work_dir / filename), (route.genre if route else explicit_genre), None
     if routes.movie_grouping and (not non_movie or animated_work):
         from .movie_grouping import has_movie_evidence
         group = routes.movie_grouping.resolve_placement(

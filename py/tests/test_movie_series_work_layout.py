@@ -263,3 +263,18 @@ def test_by_work_year_month_series_keeps_unlisted_films_in_place():
     src = SERIES + r'\ゴジラＶＳビオランテ.mp4'
     md = {'program_title': 'ゴジラVSビオランテ', 'air_date': '2023-10-22', 'needs_review': False, 'genre': '映画'}
     assert build_routed_dest_path(movie_routes('by_work_year_month'), src, md)[0] == src
+
+@pytest.mark.parametrize('genre', ['アニメ', '特撮', 'ドラマ'])
+def test_by_work_unlisted_non_movie_inside_series_only(genre):
+    md = {'program_title': '新しい作品', 'air_date': '2023-10-22', 'needs_review': False, 'genre': genre, 'franchise': 'シリーズ_ゴジラ+モンスターバース'}
+    routes = movie_routes('by_work')
+    src = SERIES + r'\旧作品\2023\10\第05話.mp4'
+    assert build_routed_dest_path(routes, src, md)[0] == SERIES + r'\新しい作品\第05話.mp4'
+    assert SERIES not in build_routed_dest_path(routes, r'B:\未視聴\別番組.mp4', md)[0]
+
+@pytest.mark.parametrize('genre', ['アニメ', '特撮', 'ドラマ'])
+def test_by_work_unrelated_in_series_is_not_claimed(genre):
+    md = {'program_title': '別番組', 'needs_review': False, 'genre': genre, 'franchise': '別シリーズ', 'air_date': '2023-10-22'}
+    src = SERIES + r'\別番組.mp4'
+    dst, _, _ = build_routed_dest_path(movie_routes('by_work'), src, md)
+    assert dst != SERIES + r'\別番組\別番組.mp4'
