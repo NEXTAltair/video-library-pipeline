@@ -244,11 +244,17 @@ class WorkRoute(DriveRoute):
 class DriveRoutes:
     """Multi-destination routing configuration."""
 
-    def __init__(self, default_dest: str, default_layout: str, routes: list[DriveRoute], movie_grouping=None, work_routes=None):
+    def __init__(self, default_dest: str, default_layout: str, routes: list[DriveRoute], movie_grouping=None, work_routes=None, genre_overrides=None):
         self.default_dest = default_dest.rstrip("\\")
         self.default_layout = default_layout
         self.routes = routes
         self.movie_grouping = movie_grouping
+        self.genre_overrides = genre_overrides or []
+        if not isinstance(self.genre_overrides, list):
+            raise ValueError("genre_overrides must be a list")
+        for rule in self.genre_overrides:
+            if not isinstance(rule, dict) or set(rule) != {"program_title", "pattern", "genre"} or not all(isinstance(v, str) and v.strip() for v in rule.values()) or not any(r.genre == rule["genre"] for r in routes):
+                raise ValueError("invalid genre override")
         if work_routes is None:
             work_routes = []
         if not isinstance(work_routes, list):
@@ -269,11 +275,23 @@ class DriveRoutes:
         path = PureWindowsPath(source)
         return any(path.is_relative_to(route.root) for route in self.work_routes)
 
+    def match_genre_override(self, md: dict[str, Any]) -> dict | None:
+        filename = PureWindowsPath(str(md.get("filename") or md.get("path") or "")).name
+        for rule in self.genre_overrides:
+            if (normalize_title_for_comparison(str(md.get("program_title") or "")) == normalize_title_for_comparison(rule["program_title"])
+                and any(rule["pattern"] in str(value or "") for value in (filename, md.get("subtitle")))):
+                return rule
+        return None
+
     def resolve(self, md: dict[str, Any]) -> tuple[DriveRoute | None, str]:
         """Find the matching route for given metadata.
 
         Returns (route, reason). route is None if no match → use default.
         """
+        match = self.match_genre_override(md)
+        if match:
+            return next(r for r in self.routes if r.genre == match["genre"]), "genre_override"
+
         # 0. Pre-resolved genre fast-path
         pre = md.get("genre")
         if pre:
@@ -358,7 +376,7 @@ def load_drive_routes(yaml_path: str | Path) -> DriveRoutes:
         if not grouping_path.is_absolute():
             grouping_path = p.parent / grouping_path
         movie_grouping = MovieGrouping(_load_yaml_file(grouping_path))
-    return DriveRoutes(default_dest=default_dest, default_layout=default_layout, routes=routes, movie_grouping=movie_grouping, work_routes=work_routes)
+    return DriveRoutes(default_dest=default_dest, default_layout=default_layout, routes=routes, movie_grouping=movie_grouping, work_routes=work_routes, genre_overrides=data.get("genre_overrides"))
 
 
 # ── Layout builders ──────────────────────────────────────────
@@ -427,19 +445,19 @@ def build_routed_dest_path(
     if not filename:
         return None, None, "missing_filename"
 
-    route, reason = routes.resolve(md)
+    route, reason = routes.resolve({**md, "filename": filename})
     genre = route.genre if route else "default"
     work_match = routes.resolve_work(str(md["program_title"]))
-    if work_match:
+    if work_match and reason != "genre_override":
         work_route, declared_title = work_match
         dst = work_route.root / safe_dir_name(declared_title, maxlen=80) / filename
         return str(dst), genre, None
-    if routes.contains_grouped_source(src_path_win):
+    if reason != "genre_override" and routes.contains_grouped_source(src_path_win):
         return None, genre, "series_work_unmapped"
     explicit_genre = str(md.get("genre") or "").casefold()
     non_movie = bool(explicit_genre and explicit_genre not in ("movie", "映画"))
     animated_work = explicit_genre in ("anime", "アニメ", "アニメ/特撮")
-    if routes.movie_grouping and (not non_movie or animated_work):
+    if reason != "genre_override" and routes.movie_grouping and (not non_movie or animated_work):
         from .movie_grouping import has_movie_evidence
         group = routes.movie_grouping.resolve_placement(
             str(md["program_title"]), filename,

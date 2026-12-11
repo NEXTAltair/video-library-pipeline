@@ -355,3 +355,22 @@ program_genre_overrides:
 編集後の YAML の digest を指定し、既存の `apply_placed_metadata` /
 `apply_reviewed_metadata` で受理します。元の番組名・放送日・話数・人の確認履歴は保持し、
 現在の DB の identity を基準に更新します。既存のバックアップ・run 所有権・再実行ガードも適用されます。
+
+### Episode-specific genre routing
+
+`drive_routes.yaml` accepts optional `genre_overrides`: an ordered list of
+`program_title`, `pattern`, and `genre`. The normalized program title must
+match exactly; `pattern` is a literal substring of the source filename or
+subtitle, and `genre` must name a configured route. The first match wins and
+has priority over resolved metadata and EPG categories. For example:
+
+```yaml
+genre_overrides:
+  - program_title: 番組名
+    pattern: スペシャル
+    genre: documentary
+```
+
+Rules affect placement and are also applied to genre during metadata review. Use
+the same routes file for metadata review and `prepare_program_genre_review.py
+--drive-routes` so the program-wide genre decision excludes matching episodes.

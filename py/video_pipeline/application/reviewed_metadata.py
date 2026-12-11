@@ -90,7 +90,7 @@ def _review_overrides(rows, overrides):
     return result
 
 
-def expand_program_genres(rows, decisions):
+def expand_program_genres(rows, decisions, routes=None):
     """Expand exact program-title decisions; never change episode identity."""
     from video_pipeline.domain.program_genre_policy import genre_key, LABELS
     if not isinstance(decisions, dict):
@@ -104,7 +104,7 @@ def expand_program_genres(rows, decisions):
         if not genre or not isinstance(fields['review_note'], str) or not fields['review_note'].strip():
             raise ValueError('program decision requires known genre and nonempty review_note')
         for row in rows:
-            if row.get('program_title') == title:
+            if row.get('program_title') == title and not (routes and routes.match_genre_override(row)):
                 edits[str(row['path_id'])] = {'genre': LABELS[genre], 'review_note': fields['review_note']}
     return edits
 
@@ -293,7 +293,13 @@ def preflight(store, config, *, gate_type="metadata_review"):
                     or body.get("program_genre_overrides")):
                 raise ValueError("metadata_partition requires relocate review, current revision, full digests, cohort and row-level review")
             review_scope = split_rows(rows, body["metadata_partition"])
-        program_edits = expand_program_genres(rows, body.get('program_genre_overrides', {}))
+        routes_path = run.config_snapshot.get('driveRoutes')
+        if routes_path:
+            from video_pipeline.domain.path_placement_rules import load_drive_routes
+            routes = load_drive_routes(local_path(routes_path))
+        else:
+            routes = None
+        program_edits = expand_program_genres(rows, body.get('program_genre_overrides', {}), routes)
         row_edits = body.get('row_overrides') or {}
         if program_edits and (body['hints'] or row_edits):
             raise ValueError('program genre review cannot be combined with identity/row edits')
@@ -302,7 +308,13 @@ def preflight(store, config, *, gate_type="metadata_review"):
                              preserve_genre_history=bool(program_edits),
                              acceptance=getattr(config, 'acceptance', 'agent_accepted'),
                              human_confirmation=getattr(config, 'human_confirmation', None))
+        override_ids = set()
         for row in edited:
+            override = routes.match_genre_override(row) if routes else None
+            if override:
+                from video_pipeline.domain.program_genre_policy import LABELS
+                row["genre"] = LABELS.get(override["genre"], override["genre"])
+                override_ids.add(str(row["path_id"]))
             if row["path_id"] in path_ids:
                 raise ValueError("metadata review batches overlap")
             path_ids.add(row["path_id"])
@@ -310,7 +322,8 @@ def preflight(store, config, *, gate_type="metadata_review"):
                          "source": source_bytes, "sourceDigest": source_digest, "rows": edited,
                          "genreOnly": bool(program_edits), "cohortRows": rows,
                          "partitioned": partitioned, "queueIds": source.input_artifact_ids,
-                         "reviewedFields": {str(key): list(fields) for key, fields in edits.items()}})
+                         "reviewedFields": {key: list(dict.fromkeys([*edits.get(key, {}), *(['genre'] if key in override_ids else [])]))
+                                            for key in set(map(str, edits)) | override_ids}})
     if any(item["partitioned"] for item in prepared):
         if not all(item["partitioned"] for item in prepared):
             raise ValueError("metadata_partition is required on every draft in this gate")
@@ -366,7 +379,13 @@ def apply_reviewed_metadata(store, config, *, gate_type="metadata_review"):
             # New acceptance must not commit per-episode genre splits. Legacy
             # receipts above remain replayable under their original contract.
             from video_pipeline.domain.program_genre_policy import validate_program_genre_consistency
-            validate_program_genre_consistency(row for item in prepared for row in item["rows"])
+            routes_path = run.config_snapshot.get("driveRoutes")
+            if routes_path:
+                from video_pipeline.domain.path_placement_rules import load_drive_routes
+                routes = load_drive_routes(local_path(routes_path))
+            else:
+                routes = None
+            validate_program_genre_consistency((row for item in prepared for row in item["rows"]), routes)
             # Snapshot while SQLite holds the writer reservation. The source
             # connection is read-only, so no uncommitted work enters the backup.
             ok, backup_path, error = backup_db(str(db), "pre_apply_reviewed_metadata")
@@ -387,9 +406,9 @@ def apply_reviewed_metadata(store, config, *, gate_type="metadata_review"):
             # Merge/resolution can retain an existing genre absent in a draft.
             # Validate the actual prospective records before committing too.
             from db_helpers import latest_path_metadata
-            validate_program_genre_consistency(
-                latest_path_metadata(con, str(row["path_id"]))[0] or ({} if item["partitioned"] else row)
-                for item in prepared for row in item["cohortRows"])
+            validate_program_genre_consistency((
+                ({**row, **record} if (record := latest_path_metadata(con, str(row["path_id"]))[0]) else ({} if item["partitioned"] else row))
+                for item in prepared for row in item["cohortRows"]), routes)
             summary.update(ok=True, reviewAcceptance=provenance["review_acceptance"],
                            humanConfirmation=provenance["human_confirmation"],
                            backupPath=backup_path, acceptedDigest=fingerprint,
