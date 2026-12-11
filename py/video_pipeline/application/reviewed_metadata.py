@@ -299,13 +299,14 @@ def preflight(store, config, *, gate_type="metadata_review"):
             routes = load_drive_routes(local_path(routes_path))
         else:
             routes = None
+        genre_only = bool(body.get('program_genre_overrides'))
         program_edits = expand_program_genres(rows, body.get('program_genre_overrides', {}), routes)
         row_edits = body.get('row_overrides') or {}
-        if program_edits and (body['hints'] or row_edits):
+        if genre_only and (body['hints'] or row_edits):
             raise ValueError('program genre review cannot be combined with identity/row edits')
         edits = program_edits or row_edits
         edited = review_rows(review_scope, body["hints"], edits,
-                             preserve_genre_history=bool(program_edits),
+                             preserve_genre_history=genre_only,
                              acceptance=getattr(config, 'acceptance', 'agent_accepted'),
                              human_confirmation=getattr(config, 'human_confirmation', None))
         override_ids = set()
@@ -320,7 +321,7 @@ def preflight(store, config, *, gate_type="metadata_review"):
             path_ids.add(row["path_id"])
         prepared.append({"artifact": artifact, "draft": draft_bytes, "digest": digest,
                          "source": source_bytes, "sourceDigest": source_digest, "rows": edited,
-                         "genreOnly": bool(program_edits), "cohortRows": rows,
+                         "genreOnly": genre_only, "cohortRows": rows,
                          "partitioned": partitioned, "queueIds": source.input_artifact_ids,
                          "reviewedFields": {key: list(dict.fromkeys([*edits.get(key, {}), *(['genre'] if key in override_ids else [])]))
                                             for key in set(map(str, edits)) | override_ids}})
