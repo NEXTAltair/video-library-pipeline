@@ -464,6 +464,10 @@ def build_routed_dest_path(
         title = str(md["program_title"])
         title_key = compact(title)
         work_dir = legacy_safe_dir_name(title, maxlen=80)
+        declared = routes.movie_grouping.resolve_placement(title, filename, True, allow_frame_fallback=False)
+        if (containing and franchise == containing[1].get("folder") and declared
+                and declared.folder == containing[1].get("folder") and declared.work_folder):
+            return str(containing[0] / declared.work_folder / filename), (route.genre if route else explicit_genre), None
         if (containing and containing[1].get("work_layout") == "by_work"
                 and franchise and franchise == containing[1].get("folder")
                 and work_dir.casefold() not in ("unknown", ".", "..")
