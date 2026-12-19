@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from video_pipeline.application import transcripts as T  # noqa: E402
 from video_pipeline.platform.pathscan_common import windows_to_wsl_path, wsl_to_windows_path  # noqa: E402
+from video_pipeline.platform.windows_exec import run_windows  # noqa: E402
 
 
 def connect(db: str):
@@ -81,8 +82,8 @@ def encoder_runtime(edcb_root: str) -> dict:
 
 def handbrake_running() -> bool:
     try:
-        r = subprocess.run(["/mnt/c/Windows/System32/tasklist.exe", "/FI", "IMAGENAME eq HandBrakeCLI.exe"], capture_output=True,
-                           text=True, errors="replace", timeout=30, cwd="/mnt/c/")
+        r = run_windows(["/mnt/c/Windows/System32/tasklist.exe", "/FI", "IMAGENAME eq HandBrakeCLI.exe"], capture_output=True,
+                           text=True, errors="replace", timeout=30)
         return "HandBrakeCLI.exe" in r.stdout
     except (OSError, subprocess.SubprocessError):
         return False
@@ -116,13 +117,13 @@ def cmd_run_plan(a) -> int:
         except (OSError, ValueError):
             ts = None
         if ts and Path(windows_to_wsl_path(ts)).is_file():
-            r = subprocess.run([python, rt["script"], "caption", ts, "--video", video] + common,
-                               capture_output=True, text=True, errors="replace", cwd="/mnt/c/")
+            r = run_windows([python, rt["script"], "caption", ts, "--video", video] + common,
+                               capture_output=True, text=True, errors="replace")
             entry["steps"]["caption"] = r.returncode
         threads = 8 if handbrake_running() else int(cfg.get("haas_threads") or 16)
-        r = subprocess.run([python, rt["script"], "stt", video, "--haas", cfg["haas_exe"],
+        r = run_windows([python, rt["script"], "stt", video, "--haas", cfg["haas_exe"],
                             "--model", cfg["haas_model"], "--threads", str(threads)] + common,
-                           capture_output=True, text=True, errors="replace", cwd="/mnt/c/")
+                           capture_output=True, text=True, errors="replace")
         entry["steps"]["stt"] = r.returncode
         if r.returncode:
             entry["error"] = (r.stderr or r.stdout).strip()[-500:]

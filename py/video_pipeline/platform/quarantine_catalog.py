@@ -22,6 +22,7 @@ from urllib.parse import quote
 from video_pipeline.platform.artifact_retention import read_json, safe_path
 from video_pipeline.platform.pathscan_common import windows_to_wsl_path, wsl_to_windows_path
 from video_pipeline.platform.windows_pwsh_bridge import find_pwsh7_executable
+from video_pipeline.platform.windows_exec import run_windows
 
 
 # Keep standalone HTML compatible with OpenClaw's session-file preview budget.
@@ -125,7 +126,7 @@ foreach($root in $roots){
 @{files=@($files)}|ConvertTo-Json -Depth 5 -Compress
 """.replace("ROOT_DATA", data)
     encoded = base64.b64encode(script.encode("utf-16le")).decode()
-    result = subprocess.run([find_pwsh7_executable(), "-NoProfile", "-EncodedCommand", encoded],
+    result = run_windows([find_pwsh7_executable(), "-NoProfile", "-EncodedCommand", encoded],
                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
     if result.returncode:
         raise ValueError("native quarantine census failed: " + result.stderr[:800])

@@ -6,6 +6,7 @@ import subprocess
 
 from video_pipeline.platform.pathscan_common import wsl_to_windows_path
 from video_pipeline.platform.windows_pwsh_bridge import find_pwsh7_executable
+from video_pipeline.platform.windows_exec import run_windows
 
 
 def read_native_bundle(src, dst):
@@ -21,7 +22,7 @@ def read_native_bundle(src, dst):
                       if not line.startswith('. (Join-Path $PSScriptRoot '))
     quote = lambda value: "'" + value.replace("'", "''") + "'"
     source = definitions + '\n& {\n' + probe + '\n} -Src ' + quote(src) + ' -Dst ' + quote(dst)
-    result = subprocess.run([find_pwsh7_executable(), '-NoProfile', '-NonInteractive', '-Command',
+    result = run_windows([find_pwsh7_executable(), '-NoProfile', '-NonInteractive', '-Command',
                              '$code=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($code))'],
                             input=source, capture_output=True, text=True, encoding='utf-8',
                             errors='replace', timeout=120)
