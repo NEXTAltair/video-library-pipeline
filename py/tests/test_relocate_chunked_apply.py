@@ -12,6 +12,7 @@ from video_pipeline.workflows import (
     WorkflowPhase,
     WorkflowStore,
 )
+from video_pipeline.workflows.chunked_apply import DEFAULT_CHUNK_BYTES, bounded_chunk
 from workflow_cli import _cmd_status, _with_current_next_actions
 
 
@@ -116,6 +117,22 @@ def resume(env: Env, action: str, service=None) -> dict:
 def next_params(payload: dict) -> dict:
     assert len(payload["nextActions"]) == 1
     return payload["nextActions"][0]["params"]
+
+
+def test_ten_large_files_are_split_by_bytes_not_just_row_count(tmp_path):
+    env = Env(tmp_path, rows=10, budget=0)
+    # Representative 27 GB batch from issue #213: ten files, 2.7 GB each.
+    for row in env.rows:
+        row["precondition"]["size_bytes"] = 2_700_000_000
+    chosen = bounded_chunk(env.rows, 10, DEFAULT_CHUNK_BYTES)
+    assert 0 < len(chosen) < 10
+    assert sum(r["precondition"]["size_bytes"] for r in chosen) <= DEFAULT_CHUNK_BYTES
+
+    payload = resume(env, "apply_relocate_move_plan")
+    assert payload["ok"] and payload["phase"] == "applying"
+    assert len(env.moved_calls) == len(chosen)
+    state = json.loads((env.ops / "runs" / env.run_id / "apply" / "relocate_apply_state.json").read_text())
+    assert state["chunks"][0]["rows"] == len(chosen)
 
 
 def test_small_plan_completes_in_one_call_with_per_chunk_db_updates(tmp_path):
