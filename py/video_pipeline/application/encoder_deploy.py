@@ -18,6 +18,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Callable
 
 from video_pipeline.platform.pathscan_common import windows_to_wsl_path
+from video_pipeline.platform.windows_exec import run_windows
 
 ASSET_DIR = Path(__file__).resolve().parents[3] / "assets" / "encoder"
 BUNDLED_FILES = ("autoencode.bat", "autoencode.ps1", "transcribe_batch.py",
@@ -121,8 +122,8 @@ def local(path: str) -> Path:
 
 def _windows_localappdata() -> str:
     try:
-        r = subprocess.run(["/mnt/c/Windows/System32/cmd.exe", "/c", "echo %LOCALAPPDATA%"],
-                           capture_output=True, timeout=30, cwd="/mnt/c/")
+        r = run_windows(["/mnt/c/Windows/System32/cmd.exe", "/c", "echo %LOCALAPPDATA%"],
+                           capture_output=True, timeout=30)
         value = r.stdout.decode("cp932", errors="replace").strip()
         if re.match(r"^[A-Za-z]:\\", value):
             return value
@@ -166,13 +167,13 @@ def default_probe(dep: str, value: str) -> dict:
         if dep in {"handbrake", "haas_exe_source", "haas_model_source"}:
             result["ok"] = local(value).is_file()
         elif dep == "ffmpeg":
-            r = subprocess.run([str(local(value)), "-hide_banner", "-buildconf"],
+            r = run_windows([str(local(value)), "-hide_banner", "-buildconf"],
                                capture_output=True, text=True, errors="replace", timeout=60)
             result["libaribcaption"] = "libaribcaption" in (r.stdout + r.stderr)
             result["ok"] = r.returncode == 0 and result["libaribcaption"]
         elif dep in {"python", "pwsh"}:
             flag = "--version" if dep == "python" else "-Version"
-            r = subprocess.run([str(local(value)), flag], capture_output=True, text=True,
+            r = run_windows([str(local(value)), flag], capture_output=True, text=True,
                                errors="replace", timeout=60)
             result["version"] = (r.stdout or r.stderr).strip()
             result["ok"] = r.returncode == 0
@@ -182,15 +183,23 @@ def default_probe(dep: str, value: str) -> dict:
 
 
 def default_syntax_check(ps1: Path) -> dict:
-    """Parse the deployed script with pwsh7 without running it."""
-    from video_pipeline.platform.windows_pwsh_bridge import find_pwsh7_executable, wsl_path_to_win_str
+    """Parse the deployed script with pwsh7 without running it.
+
+    The source goes over stdin so the check never depends on how Windows
+    resolves the file path (Linux paths are not reachable from C:\\).
+    """
+    import base64
+    from video_pipeline.platform.windows_pwsh_bridge import find_pwsh7_executable
     pwsh = find_pwsh7_executable()
-    target = wsl_path_to_win_str(str(ps1)) if str(ps1).startswith("/mnt/") else str(ps1)
-    script = ("$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("
-              f"'{target.replace(chr(39), chr(39) * 2)}',[ref]$t,[ref]$e);"
+    source = Path(ps1).read_text(encoding="utf-8-sig")
+    script = ("[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);"
+              "$s=[Console]::In.ReadToEnd();$e=$null;$t=$null;"
+              "[void][System.Management.Automation.Language.Parser]::ParseInput($s,[ref]$t,[ref]$e);"
               "if($e){$e|%{$_.Message};exit 1}else{'ok'}")
-    r = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", script],
-                       capture_output=True, text=True, errors="replace", timeout=120)
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    r = run_windows([pwsh, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                    input=source, capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=120)
     return {"ok": r.returncode == 0 and "ok" in r.stdout, "output": (r.stdout + r.stderr).strip()[-2000:]}
 
 

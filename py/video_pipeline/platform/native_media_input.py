@@ -16,6 +16,7 @@ import uuid
 from video_pipeline.platform.native_file_signatures import read_native_signatures, native_path_key
 from video_pipeline.platform.pathscan_common import wsl_to_windows_path
 from video_pipeline.platform.windows_pwsh_bridge import find_pwsh7_executable
+from video_pipeline.platform.windows_exec import run_windows
 
 
 SCRIPT = r"""$ErrorActionPreference='Stop';[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
@@ -118,7 +119,7 @@ def _native_alias_operation(request, directory):
     literal = wsl_to_windows_path(str(path)).replace("'", "''")
     script = SCRIPT.replace('REQUEST_PATH', literal)
     command = base64.b64encode(script.encode('utf-16le')).decode('ascii')
-    proc = subprocess.run([find_pwsh7_executable(), '-NoProfile', '-EncodedCommand', command],
+    proc = run_windows([find_pwsh7_executable(), '-NoProfile', '-EncodedCommand', command],
                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
     if proc.returncode:
         raise ValueError('Native media alias operation failed: ' + proc.stderr[:1500])

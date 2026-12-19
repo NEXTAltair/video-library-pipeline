@@ -11,13 +11,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from video_pipeline.application import encoder_deploy as D  # noqa: E402
+from video_pipeline.platform.windows_exec import run_windows  # noqa: E402
 
 
 def find_windows_python() -> str:
     """`where python` via WSL interop, skipping the Microsoft Store alias."""
     try:
-        r = subprocess.run(["/mnt/c/Windows/System32/cmd.exe", "/c", "where python"], capture_output=True,
-                           timeout=30, cwd="/mnt/c/")
+        r = run_windows(["/mnt/c/Windows/System32/cmd.exe", "/c", "where python"], capture_output=True,
+                           timeout=30)
         for line in r.stdout.decode("cp932", errors="replace").splitlines():
             line = line.strip()
             if line.lower().endswith("python.exe") and "windowsapps" not in line.lower():

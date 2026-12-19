@@ -5,6 +5,7 @@ import re
 import subprocess
 
 from video_pipeline.platform.windows_pwsh_bridge import find_pwsh7_executable
+from video_pipeline.platform.windows_exec import run_windows
 
 
 # Static helper compiled in memory by PowerShell 7. One Win32 metadata call per
@@ -59,7 +60,7 @@ def read_windows_entries(paths, exe):
            for p in paths):
         raise ValueError('invalid_windows_probe_path')
     command = base64.b64encode(_SCRIPT.encode('utf-16-le')).decode('ascii')
-    cp = subprocess.run([exe, '-NoProfile', '-NonInteractive', '-EncodedCommand', command],
+    cp = run_windows([exe, '-NoProfile', '-NonInteractive', '-EncodedCommand', command],
                         input=json.dumps(paths, ensure_ascii=True), capture_output=True,
                         text=True, encoding='utf-8', errors='strict', timeout=120)
     if cp.returncode:
