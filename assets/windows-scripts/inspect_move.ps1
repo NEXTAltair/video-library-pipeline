@@ -54,7 +54,7 @@ try {
       $memberInfo = [System.IO.FileInfo]::new((Convert-ToLongPathLiteral $memberSrc))
       $members += @{ kind=$kind; src=$memberSrc; dst=$memberDst; precondition=@{ size_bytes=[int64]$memberInfo.Length; mtime_utc=$memberInfo.LastWriteTimeUtc.ToString('o') } }
     }
-    foreach ($kind in @('video', 'program_txt', 'recording_json', 'psc', 'vtt', 'transcript_json', 'caption_srt', 'stt_srt')) {
+    foreach ($kind in @('video', 'program_txt', 'recording_json', 'psc', 'vtt', 'transcript_json', 'caption_srt', 'stt_srt', 'transcript_prev_json')) {
       $target = Get-BundlePath $Dst $kind
       Assert-NoReparseAncestors $target
       if ($null -ne (Get-LiteralAttributesOrMissing $target)) { $destinationExists = $true; $bundleVerified = $false; $bundleError = 'destination_exists' }
