@@ -126,7 +126,7 @@ def test_partial_failure_rolls_back_and_reports_remaining_effects(tmp_path, roll
     assert not row["ok"] and not row["bundle_complete"]
     assert row["error"] == "injected_move_failure"
     assert bool(row["rollback_errors"]) is rollback_fail
-    assert len(row["partial_effects"]) == 8  # video + every known companion kind (#248 added 3)
+    assert len(row["partial_effects"]) == 9  # video + every known companion kind (#248 added 4)
     assert (tmp_path / "src" / (stem + ".mp4")).exists()
     assert (tmp_path / "src" / (stem + ".mp4.program.txt")).exists() is not rollback_fail
     assert any(r.get("op") == "rollback_member" for r in records)

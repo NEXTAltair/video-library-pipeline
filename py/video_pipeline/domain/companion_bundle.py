@@ -7,7 +7,7 @@ import stat
 from video_pipeline.platform.pathscan_common import windows_to_wsl_path
 
 BUNDLE_VERSION = 1
-KINDS = ('psc', 'vtt', 'program_txt', 'recording_json', 'transcript_json', 'caption_srt', 'stt_srt')
+KINDS = ('psc', 'vtt', 'program_txt', 'recording_json', 'transcript_json', 'caption_srt', 'stt_srt', 'transcript_prev_json')
 VIDEO_EXTENSIONS = {'.ts', '.m2ts', '.mts', '.mp4', '.mkv', '.m4v', '.avi', '.mov', '.mpeg', '.mpg', '.m2t', '.webm'}
 
 
@@ -16,7 +16,7 @@ def companion_paths(video):
     return dict(zip(KINDS, (str(p.with_suffix('.psc')), str(p.with_suffix('.vtt')),
                             str(p) + '.program.txt', str(p) + '.recording.json',
                             str(p) + '.transcript.json', str(p.with_suffix('.ja.srt')),
-                            str(p.with_suffix('.stt.srt')))))
+                            str(p.with_suffix('.stt.srt')), str(p) + '.transcript.prev.json')))
 
 
 def parent_move_succeeded(row):

@@ -86,7 +86,7 @@ try {
           $dst.Substring(0, $dst.Length - $ext.Length) + "__dup$attempt" + $ext
         }
         foreach ($member in $bundle) { $member.dst = Get-BundlePath $dstFinal $member.kind }
-        $candidatePaths = @('video', 'program_txt', 'recording_json', 'psc', 'vtt', 'transcript_json', 'caption_srt', 'stt_srt') | ForEach-Object { Get-BundlePath $dstFinal $_ }
+        $candidatePaths = @('video', 'program_txt', 'recording_json', 'psc', 'vtt', 'transcript_json', 'caption_srt', 'stt_srt', 'transcript_prev_json') | ForEach-Object { Get-BundlePath $dstFinal $_ }
         # A shared stem must not attach Konomi metadata to another container.
         foreach ($extension in @('.mp4', '.mkv', '.m4v', '.ts', '.m2ts', '.m2t', '.mts', '.avi', '.mov', '.webm', '.mpg', '.mpeg')) {
           $sibling = [System.IO.Path]::ChangeExtension($dstFinal, $extension)
@@ -199,7 +199,7 @@ try {
         }
         $sw.Flush(); $sw.BaseStream.Flush($true)
       }
-      $effects = @(@('video', 'program_txt', 'recording_json', 'psc', 'vtt', 'transcript_json', 'caption_srt', 'stt_srt') | ForEach-Object {
+      $effects = @(@('video', 'program_txt', 'recording_json', 'psc', 'vtt', 'transcript_json', 'caption_srt', 'stt_srt', 'transcript_prev_json') | ForEach-Object {
         $effectSrc = Get-BundlePath $src $_
         $effectDst = Get-BundlePath $dstFinal $_
         @{ kind=$_; src=$effectSrc; dst=$effectDst; source_exists=(Test-PathFileLong $effectSrc); destination_exists=(Test-PathFileLong $effectDst) }
