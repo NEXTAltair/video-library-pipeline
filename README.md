@@ -154,8 +154,9 @@ checkout 直下の `.venv` は追跡済みの通常ファイルで、素の `uv 
 UV_PROJECT_ENVIRONMENT="$HOME/.openclaw/plugin-runtime/video-library-pipeline/.venv" uv sync --locked
 ```
 
-## v0.5.0: 実行の安全性
+## v0.5.0: 実行の安全性と録画の文字起こし
 
+- 録画バッチ配置ツール `video_pipeline_deploy_encoder`(EDCBの設定を読んで autoencode 一式を配置・戻し)。エンコード時に TS から放送字幕を取り出し、Haas で文字起こしして mp4 の隣に `.transcript.json` / `.ja.srt` / `.stt.srt` を置く。既存録画は `video_pipeline_transcribe` で指定分だけ後から、全文検索は `video_pipeline_transcript_search`。
 - `resumeAction` を返却 params に含め、省略を暗黙の apply にしない。呼び出しの誤りで run を `blocked` にしない。
 - relocate の apply は分割実行。打ち切られても `status` の `applyProgress` で確認し、`reconcile_relocate_apply` で回収できる([ADR-0013](docs/adr/0013-chunked-recoverable-relocate-apply.md))。一部失敗は run を `complete` として失敗分の再計画を案内する。
 - [変更履歴](docs/releases/v0.5.0.md)
