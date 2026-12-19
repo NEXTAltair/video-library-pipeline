@@ -24,6 +24,9 @@ function Get-BundlePath([string]$Video, [string]$Kind) {
     'recording_json' { return $Video + '.recording.json' }
     'psc' { return [System.IO.Path]::ChangeExtension($Video, '.psc') }
     'vtt' { return [System.IO.Path]::ChangeExtension($Video, '.vtt') }
+    'transcript_json' { return $Video + '.transcript.json' }
+    'caption_srt' { return [System.IO.Path]::ChangeExtension($Video, '.ja.srt') }
+    'stt_srt' { return [System.IO.Path]::ChangeExtension($Video, '.stt.srt') }
     default { throw 'invalid_bundle_kind' }
   }
 }
@@ -38,7 +41,7 @@ function Assert-BundleSignature([string]$Path, $Expected, [switch]$Legacy) {
 }
 
 function Get-CurrentCompanionKinds([string]$Video) {
-  foreach ($kind in @('program_txt', 'recording_json', 'psc', 'vtt')) {
+  foreach ($kind in @('program_txt', 'recording_json', 'psc', 'vtt', 'transcript_json', 'caption_srt', 'stt_srt')) {
     $path = Get-BundlePath $Video $kind
     Assert-NoReparseAncestors $path
     if (Test-PathAnyLong $path) {
@@ -67,7 +70,7 @@ function Assert-BundleCohort($Operation) {
 
 function Get-MoveBundle($Operation) {
   Assert-BundleCohort $Operation
-  $kinds = @('program_txt', 'recording_json', 'psc', 'vtt')
+  $kinds = @('program_txt', 'recording_json', 'psc', 'vtt', 'transcript_json', 'caption_srt', 'stt_srt')
   $members = @()
   if ($Operation.PSObject.Properties.Name -contains 'companion_cohort') {
     $provided = @($Operation.members)

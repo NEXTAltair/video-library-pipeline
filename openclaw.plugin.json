@@ -11,7 +11,10 @@
       "video_pipeline_start",
       "video_pipeline_resume",
       "video_pipeline_status",
-      "video_pipeline_inspect_artifact"
+      "video_pipeline_inspect_artifact",
+      "video_pipeline_deploy_encoder",
+      "video_pipeline_transcribe",
+      "video_pipeline_transcript_search"
     ]
   },
   "skills": [
@@ -31,7 +34,8 @@
       "windowsOpsRoot": { "type": "string", "minLength": 1 },
       "defaultMaxFilesPerRun": { "type": "integer", "minimum": 1, "maximum": 5000 },
       "tsRoot": { "type": "string", "minLength": 1 },
-      "driveRoutesPath": { "type": "string", "minLength": 1 }
+      "driveRoutesPath": { "type": "string", "minLength": 1 },
+      "edcbRoot": { "type": "string", "minLength": 1 }
     }
   },
   "uiHints": {

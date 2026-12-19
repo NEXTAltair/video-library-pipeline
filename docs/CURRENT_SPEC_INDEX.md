@@ -10,7 +10,8 @@
 M0の実装済み修正は [ADR-0012](adr/0012-m0-integrity-boundaries.md) と
 [実装・検証報告](reviews/2026-10-10-m0-implementation.md)を参照。
 metadata反映はPythonのrun/gate検証後に1 transactionで行い、原本をrenameしない。
-公開tool名は4つのまま。後段M1-M5は未実装。
+workflow の公開tool名は4つのまま。後段M1-M5は未実装。
+録画後エンコードの配置と文字起こしの3 tool は [ADR-0014](adr/0014-encoder-deploy-and-transcripts.md) で別枠として追加した。
 
 v0.3.0の確定的CLIとファイル同一性は [ADR 0009](adr/0009-deterministic-execution-and-file-identity.md) を参照。公開ツール契約はV2のまま維持する。
 
@@ -46,6 +47,12 @@ v0.3.0の確定的CLIとファイル同一性は [ADR 0009](adr/0009-determinist
 - `video_pipeline_resume`
 - `video_pipeline_status`
 - `video_pipeline_inspect_artifact`
+
+workflow kernel の外に、録画後処理と文字起こしの3つを置く([ADR-0014](adr/0014-encoder-deploy-and-transcripts.md))。
+
+- `video_pipeline_deploy_encoder` (EDCB の BatFilePath へ autoencode 一式を dry-run / apply / rollback)
+- `video_pipeline_transcribe` (後追い文字起こし。plan → apply の2手、進捗は `video_pipeline_status` の `transcribeJobId`)
+- `video_pipeline_transcript_search` (放送字幕・STT の全文検索)
 
 旧 V1 の多数の direct tools は public surface から隠れている。active docs/skills はそれらを通常操作として案内しない。
 

@@ -11,10 +11,13 @@ vi.mock("openclaw/plugin-sdk/plugin-entry", () => ({
 import pluginEntry from "../index";
 
 const EXPECTED_TOOL_NAMES = [
+  "video_pipeline_deploy_encoder",
   "video_pipeline_inspect_artifact",
   "video_pipeline_resume",
   "video_pipeline_start",
   "video_pipeline_status",
+  "video_pipeline_transcribe",
+  "video_pipeline_transcript_search",
 ].sort();
 
 function createMockApi() {
@@ -143,6 +146,7 @@ describe("plugin entry", () => {
         defaultMaxFilesPerRun: 200,
         tsRoot: "",
         driveRoutesPath: "",
+        edcbRoot: "C:\\TVRec\\EDCB",
       },
     });
   });
