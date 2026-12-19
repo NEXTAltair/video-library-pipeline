@@ -43,7 +43,7 @@ try {
   if ($logExists) { $records=@(Get-Content -LiteralPath $LogJsonl -Encoding UTF8 | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json }) }
   $intents=@($records | Where-Object { $_.op -ceq 'move_bundle_intent' -and $_.src -ceq $row.src })
   if ($intents.Count -gt 1) { throw 'recovery_duplicate_intent' }
-  $kinds=@('program_txt','recording_json','psc','vtt','video')
+  $kinds=@('program_txt','recording_json','psc','vtt','transcript_json','caption_srt','stt_srt','video')
   $expected=@(@($row.companion_cohort) + 'video')
   if (@($row.members).Count -ne $expected.Count -or @($expected | Select-Object -Unique).Count -ne $expected.Count) { throw 'recovery_member_contract' }
   $members=@()
