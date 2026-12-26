@@ -314,16 +314,29 @@ def _fake_exe(path: Path, body: str):
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-@pytest.mark.skipif(not shutil.which("pwsh"), reason="pwsh not installed")
-@pytest.mark.parametrize("handbrake_ok", [True, False])
-def test_autoencode_exit_code_ignores_transcription_failures(tmp_path, handbrake_ok):
+@pytest.mark.skipif(
+    not all(shutil.which(executable) for executable in ("pwsh", "ffmpeg", "ffprobe")),
+    reason="pwsh, ffmpeg and ffprobe required for encoder integration test",
+)
+@pytest.mark.parametrize("handbrake_ok, probe_available", [(True, True), (False, True), (True, False)])
+def test_autoencode_exit_code_ignores_transcription_failures(tmp_path, handbrake_ok, probe_available):
     work = tmp_path / "autoencode"
     work.mkdir()
     shutil.copy(ASSETS / "autoencode.ps1", work / "autoencode.ps1")
     out_dir, err_dir, log_dir = tmp_path / "out", tmp_path / "err", tmp_path / "log"
     hb = tmp_path / "HandBrakeCLI"
     if handbrake_ok:
-        _fake_exe(hb, 'while [ "$1" != "-o" ]; do shift; done; head -c 2000000 /dev/zero > "$2"\n')
+        sample = tmp_path / "sample.mp4"
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x96",
+            "-f", "lavfi", "-i", "anullsrc", "-t", "1", "-c:v", "mpeg4",
+            "-c:a", "aac", str(sample),
+        ], check=True, timeout=30)
+        # A valid MP4 free box pads the sample above the production size floor.
+        with sample.open("ab") as f:
+            size = 2 * 1024 * 1024
+            f.write(size.to_bytes(4, "big") + b"free" + bytes(size - 8))
+        _fake_exe(hb, f'while [ "$1" != "-o" ]; do shift; done; cp "{sample}" "$2"\n')
     else:
         _fake_exe(hb, "exit 3\n")
     calls = tmp_path / "calls.txt"
@@ -334,15 +347,21 @@ def test_autoencode_exit_code_ignores_transcription_failures(tmp_path, handbrake
     (work / "encoder.config.json").write_text(json.dumps({
         "handbrake_cli": str(hb), "output_dir": str(out_dir), "log_dir": str(log_dir), "error_dir": str(err_dir),
         "transcribe_enabled": True, "python": str(fake_py), "haas_exe": str(haas), "haas_model": str(haas),
+        "ffprobe": "ffprobe" if probe_available else str(tmp_path / "missing-ffprobe"),
     }), encoding="utf-8")
     ts = tmp_path / "rec" / "番組 テスト.ts"
     ts.parent.mkdir()
     ts.write_bytes(b"ts")
     (Path(str(ts) + ".program.txt")).write_text("ジャンル : \nニュース - 報道\n\n", encoding="utf-8")
     r = subprocess.run(["pwsh", "-NoProfile", "-File", str(work / "autoencode.ps1"), str(ts)],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "Result": "次の予約開始のためにキャンセルされました"})
     log = "\n".join(p.read_text(encoding="utf-8-sig") for p in log_dir.glob("*.log"))
-    if handbrake_ok:
+    if not probe_available:
+        assert r.returncode == 1, log
+        assert ts.exists() and not err_dir.exists() and not out_dir.exists()
+        assert "エンコード開始" not in log and not calls.exists()
+    elif handbrake_ok:
         assert r.returncode == 0, log
         assert not ts.exists(), "TS deletion unchanged"
         assert (out_dir / "番組 テスト.mp4").is_file()
