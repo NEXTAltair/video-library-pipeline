@@ -422,6 +422,16 @@ $recordingResult = [string]$env:Result
 $loggedResult = if ($recordingResult) { $recordingResult } else { '(なし)' }
 Write-Log "EDCB録画結果: $loggedResult"
 
+# A broken/missing validator is an environment failure, not a bad recording.
+try {
+    $probeCommand = Get-Command -Name $ffprobePath -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    & $probeCommand.Source -version 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "ffprobe -version failed ($LASTEXITCODE)" }
+} catch {
+    Write-Log "エラー: ffprobe を実行できないため処理を開始しません。元TSは移動しません: $($_.Exception.Message)"
+    exit 1
+}
+
 $jobId = [guid]::NewGuid().ToString('N')
 $pendingPath = Join-Path $jobDir "$jobId.pending.json"
 $finalPath = Join-Path $outputDir ([IO.Path]::GetFileNameWithoutExtension($inputFile) + '.mp4')
