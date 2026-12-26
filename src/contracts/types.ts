@@ -26,4 +26,4 @@ export type PluginApi = {
   logger?: { info?(...args: unknown[]): void; warn?(...args: unknown[]): void };
 };
 
-export type GetCfgFn = (api: PluginApi) => import("./config").VideoPipelineResolvedConfig;
+export type GetCfgFn = (api: PluginApi) => import("../config").VideoPipelineResolvedConfig;
