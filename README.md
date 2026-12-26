@@ -189,7 +189,7 @@ openclaw video-pipeline-organize --apply --scheduled
 GitHub Releasesの配布tarballをダウンロードしてインストールする。
 
 ```sh
-openclaw plugins install npm-pack:./nextaltair-video-library-pipeline-0.5.0.tgz
+openclaw plugins install npm-pack:./nextaltair-video-library-pipeline-0.6.0.tgz
 ```
 
 監査用のデータ修復は`openclaw video-pipeline-repair-history --help`を参照。既定でコピーDBを使い、`--apply`時は直前バックアップを作る。日次処理で過去データの修復や重複削除を勝手に実行しない。

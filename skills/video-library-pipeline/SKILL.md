@@ -1,6 +1,6 @@
 ---
 name: "video-library-pipeline"
-description: "Run and inspect the video library pipeline through the V2 run-based OpenClaw tool surface."
+description: "Run and inspect V2 video-library workflows; recover EDCB recordings left as unencoded TS and hand playable output to library intake."
 metadata: {"openclaw":{"emoji":"🎬","requires":{"plugins":["video-library-pipeline"]},"localReads":["~/.openclaw/openclaw.json"]}}
 ---
 
@@ -115,6 +115,7 @@ run alone does not establish task completion.
 
 | User intent | V2 action |
 |---|---|
+| Finished EDCB recordings left as unencoded TS | Follow **Recover skipped recordings** below; the encoder runs upstream of V2 intake. |
 | Process new recordings from `sourceRoot` | Read `skills/inventory-review/SKILL.md`; start `flow: "source_root"` |
 | Reorganize/relocate existing library files | Read `skills/relocate-review/SKILL.md`; start `flow: "relocate"` |
 | Continue an existing run | Call `video_pipeline_status` with `runId` and `includeArtifacts:true`; use returned `nextActions` to resume. |
@@ -136,6 +137,18 @@ original broadcasts. Never invoke the old rebroadcast-deleting adapters for this
 policy. Restoration uses `--restore-run <exact-dedup-run-id>`, preview by default.
 
 If the request targets an already-existing directory tree under the library, treat it as the relocate workflow, not the sourceRoot workflow.
+
+## Recover skipped recordings
+
+Goal: get usable recordings into normal library intake, and give the user a short list of originals that are safe to remove or have no usable content. Do not turn delivery into a full broadcast audit.
+
+1. **Find the last stage reached before repairing.** Match exact TS paths in EDCB recording history and batch/encoder logs; check log coverage. Report separately: batch skipped, started but failed or interrupted, output made but not ingested, and insufficient evidence. If dispatch is the main problem, fix that first rather than starting bulk recovery.
+2. **Make dispatch source-safe, then enable it.** On builds that support `[SET] ErrEndBatRun=1` in `EpgTimerSrv.ini`, verify the installed behavior: this includes other abnormal endings as well as partial recordings and unconfirmed program metadata. Test and deploy the PowerShell branch that keeps sources on warning, unknown, or manual results before enabling broader dispatch. Treat EDCB's result as context, not an encode gate or the encoder's exit code. Use a supported settings reload without interrupting recordings. Distinguish fixture tests from a verified live warning callback. Keep incomplete outputs out of intake and reconcile recorded starts without completion after a restart.
+3. **Feed finished TS files through that same source-safe encoder path.** Exclude active recordings. Reuse a verified matching output instead of encoding again; otherwise try HandBrake once and keep the source in place. Do not use broadcast schedules, expected runtime, or an inconclusive duration probe to filter inputs. A changed program or partial broadcast can still be worth keeping. Stage new outputs without overwriting any existing file.
+4. **Verify the handoff, not just the encode.** Check that the output has playable video and audio, preserve available captions/sidecars when needed, then pass it to authorized normal intake and check the intake receipt or final catalog path. A playable MP4 in a review folder is not an ingested recording. Avoid full-track comparisons by default; investigate a concrete sign of loss or an explicit preservation requirement without holding unrelated successful files. Mark a source deletion-ready only after the replacement and required companions are verified and intake is confirmed.
+5. **Diagnose only failures or concrete output defects.** Retry infrastructure failures (GPU, restart, disk, permissions) after fixing the cause. For suspect inputs, use ffprobe to identify streams and FFmpeg to decode video/audio to null instead of making another MP4 just to test readability. Decode further if needed to distinguish no usable content from a playable partial recording; a bad timestamp, missing duration, or HandBrake error alone is not proof of corruption. If the task is diagnosis only, start with this read-only route instead of encoding.
+
+Report playable/ingested, playable but awaiting intake, retryable failure, partial/needs review, and no-usable-content disposal candidates separately, with paths. Keep deletion eligibility separate from disposal authorization: do not delete or move originals as part of diagnosis or recovery. Use the V2 continuation and authorization contract for any downstream workflow operations.
 
 ## Standard V2 Loop
 
