@@ -14,7 +14,8 @@ EDCBからは環境変数経由でファイルパス($env:FilePath)を受け取�
 param(
     # CLIからのテスト実行用に、引数でファイルパスを受け取る
     [Parameter(Mandatory=$false, Position=0)] # Mandatory=$false にしてEDCB実行時にもエラーにならないように
-    [string]$CliInputPath
+    [string]$CliInputPath,
+    [string]$PublishReviewJobId
 )
 
 # --- 設定 --- Start ---
@@ -44,6 +45,9 @@ $ffprobePath = "ffprobe"
 $haasExePath = ""
 $haasModelPath = ""
 $haasThreads = 16
+$radioAudioBitrate = "192k"
+$minVideoOutputBytes = 1MB
+$minRadioOutputBytes = 64KB
 $transcribeScriptPath = Join-Path $PSScriptRoot "transcribe_batch.py"
 
 # video_pipeline_deploy_encoder が生成する encoder.config.json で上書きする。
@@ -65,6 +69,7 @@ if (Test-Path -LiteralPath $encoderConfigPath -PathType Leaf) {
         if ($encoderConfig.haas_exe) { $haasExePath = [string]$encoderConfig.haas_exe }
         if ($encoderConfig.haas_model) { $haasModelPath = [string]$encoderConfig.haas_model }
         if ($encoderConfig.haas_threads) { $haasThreads = [int]$encoderConfig.haas_threads }
+        if ($encoderConfig.radio_audio_bitrate) { $radioAudioBitrate = [string]$encoderConfig.radio_audio_bitrate }
         $transcribeEnabled = ($encoderConfig.transcribe_enabled -eq $true)
     } catch {
         $encoderConfigError = $_.Exception.Message
@@ -81,7 +86,7 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 # ログファイルパスの生成
 $timestamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss.ff"
-$logFileName = "encode_$timestamp.log"
+$logFileName = "encode_${timestamp}_$PID.log"
 $logFilePath = Join-Path -Path $logDir -ChildPath $logFileName
 
 # ログディレクトリ作成
@@ -121,11 +126,11 @@ function Move-ToErrorFolder {
             return
         }
     }
-    
+
     $destinationPath = Join-Path -Path $script:errorDir -ChildPath ([System.IO.Path]::GetFileName($SourcePath))
     Write-Log "元のファイルをエラーフォルダへ移動します: $destinationPath"
     try {
-        Move-Item -LiteralPath $SourcePath -Destination $destinationPath -Force -ErrorAction Stop
+        [IO.File]::Move($SourcePath, $destinationPath)
         Write-Log "元のファイルをエラーフォルダへ移動しました。"
     } catch {
         Write-Log "エラー: 元ファイルの移動に失敗しました: $($_.Exception.Message)"
@@ -217,6 +222,7 @@ function Save-RecordingEvidence {
         program_txt_source_path = $programPath
         program_txt_sha256 = $programHash
         preset_name = $Preset
+        edcb_recording_result = $script:recordingResult
     }
     $manifestBytes = [Text.UTF8Encoding]::new($false).GetBytes(($record | ConvertTo-Json -Depth 6))
     $evidenceId = (Get-EvidenceHash $manifestBytes)
@@ -256,6 +262,33 @@ function Invoke-CaptionExtract {
     }
 }
 
+# --- 関数定義: ffprobe で映像/音声ストリームの有無と長さを取得 ---
+function Get-MediaStreamInfo {
+    param([Parameter(Mandatory=$true)][string]$Path)
+    $result = @{ Probed = $false; HasVideo = $false; HasAudio = $false; Duration = $null }
+    try {
+        $raw = & $script:ffprobePath -v error -show_entries stream=codec_type -show_entries format=duration -of json $Path 2>$null
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($raw -join "`n"))) {
+            return $result
+        }
+        $info = ($raw -join "`n") | ConvertFrom-Json -ErrorAction Stop
+        $result.Probed = $true
+        foreach ($s in @($info.streams)) {
+            if ($s.codec_type -eq 'video') { $result.HasVideo = $true }
+            elseif ($s.codec_type -eq 'audio') { $result.HasAudio = $true }
+        }
+        if ($info.format -and $null -ne $info.format.duration) {
+            $parsed = 0.0
+            if ([double]::TryParse([string]$info.format.duration, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) {
+                $result.Duration = $parsed
+            }
+        }
+    } catch {
+        Write-Log "[ffprobe] 警告: ストリーム判定に失敗しました: $($_.Exception.Message)"
+    }
+    return $result
+}
+
 # --- 関数定義: エンコード済み mp4 を Haas で文字起こしする。TS 削除後に呼ぶ ---
 function Invoke-HaasStt {
     param([string]$Output)
@@ -275,6 +308,81 @@ function Invoke-HaasStt {
     }
 }
 
+function Write-JobRecord {
+    param([string]$Path, [hashtable]$Record)
+    $tmp = "$Path.tmp"
+    [IO.File]::WriteAllText($tmp, ($Record | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($tmp, $Path)
+}
+
+$jobDir = Join-Path $logDir 'EncodeJobs'
+[IO.Directory]::CreateDirectory($jobDir) | Out-Null
+# Reuse a completed review encode without rerunning HandBrake or changing the TS.
+if ($PublishReviewJobId) {
+    try {
+        if ($PublishReviewJobId -cnotmatch '^[0-9a-f]{32}$' -or $CliInputPath) { throw 'Invalid review job argument' }
+        $reviewPath = Join-Path $jobDir "$PublishReviewJobId.review.json"
+        $donePath = Join-Path $jobDir "$PublishReviewJobId.done.json"
+        if (Test-Path -LiteralPath $donePath) { throw 'Completion receipt already exists' }
+        $r = Get-Content -LiteralPath $reviewPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($r.recording_result -cne '次の予約開始のためにキャンセルされました') { throw 'Recording result is not eligible' }
+        $stem = [IO.Path]::GetFileNameWithoutExtension($r.source)
+        $reviewDir = Join-Path (Split-Path -Parent $outputDir) 'TVFile-要確認'
+        $reviewMp4 = Join-Path $reviewDir "$stem.mp4"
+        if ($r.output -ine $reviewMp4) { throw 'Review output path mismatch' }
+        $media = Get-Item -LiteralPath $reviewMp4 -ErrorAction Stop
+        $evidence = Get-Content -LiteralPath "$reviewMp4.recording.json" -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($evidence.source_path -ine $r.source -or $evidence.output_path_at_encode -ine $reviewMp4 -or
+            $evidence.output_size_bytes -ne $media.Length -or
+            ([datetime]$evidence.output_mtime_utc).ToUniversalTime().Ticks -ne $media.LastWriteTimeUtc.Ticks) { throw 'Evidence mismatch' }
+        $info = Get-MediaStreamInfo -Path $reviewMp4
+        if (-not ($info.Probed -and $info.HasVideo -and $info.HasAudio -and $info.Duration -gt 0)) { throw 'Review media failed validation' }
+        $moves = @()
+        foreach ($ext in @('.mp4.program.txt', '.mp4.recording.json', '.mp4.transcript.json', '.ja.srt', '.stt.srt', '.mp4')) {
+            $src = Join-Path $reviewDir "$stem$ext"
+            $dst = Join-Path $outputDir "$stem$ext"
+            if (Test-Path -LiteralPath $dst) { throw "Existing destination: $dst" }
+            if (Test-Path -LiteralPath $src -PathType Leaf) { $moves += @{ src = $src; dst = $dst } }
+        }
+        $moved = @()
+        try {
+            foreach ($move in $moves) {
+                [IO.File]::Move($move.src, $move.dst)
+                $moved += $move
+            }
+        } catch {
+            for ($i = $moved.Count - 1; $i -ge 0; $i--) { [IO.File]::Move($moved[$i].dst, $moved[$i].src) }
+            throw
+        }
+        $published = Join-Path $outputDir "$stem.mp4"
+        Write-JobRecord -Path $donePath -Record @{
+            source = $r.source; output = $published; recording_result = $r.recording_result
+            preserve_original = $true; replayed_from = $reviewPath; log = $logFilePath
+        }
+        Write-Log "通常完了: 変換済み出力を通常ルートへ引き渡しました: $published / 元TSは保持"
+        exit 0
+    } catch {
+        Write-Log "再引き渡し失敗: $($_.Exception.Message)"
+        Write-Error $_
+        exit 1
+    }
+}
+
+foreach ($pending in Get-ChildItem -LiteralPath $jobDir -Filter '*.pending.json' -File) {
+    # An active runner is identified by PID and creation time, not PID alone.
+    try {
+        $record = Get-Content -LiteralPath $pending.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        $owner = Get-Process -Id $record.pid -ErrorAction SilentlyContinue
+        if ($owner -and $owner.StartTime.ToUniversalTime().Ticks.ToString() -eq $record.owner_start) { continue }
+        $review = $pending.FullName -replace '\.pending\.json$', '.interrupted.json'
+        [IO.File]::Move($pending.FullName, $review)
+        Write-Log "前回の処理が中断: $($record.source) / 要確認: $review (元TS・部分出力は保持)"
+    } catch {
+        if (Test-Path -LiteralPath $pending.FullName) {
+            Write-Log "中断記録の確認に失敗: $($pending.FullName) $($_.Exception.Message)"
+        }
+    }
+}
 Write-Log "==== バッチファイル開始 ===="
 if ($encoderConfigError) {
     Write-Log "警告: encoder.config.json を読めなかったため既定値で続けます: $encoderConfigError"
@@ -309,11 +417,28 @@ if (-not (Test-Path -LiteralPath $inputFile -PathType Leaf)) {
     exit 1
 }
 
-# HandBrakeCLIの存在確認
-if (-not (Test-Path -Path $handbrakeCliPath -PathType Leaf)) {
-    Write-Log "エラー: HandBrakeCLIが見つかりません: $handbrakeCliPath"
-    exit 1
+# EDCB Result describes recording completion, not the encode outcome.
+$recordingResult = [string]$env:Result
+$loggedResult = if ($recordingResult) { $recordingResult } else { '(なし)' }
+Write-Log "EDCB録画結果: $loggedResult"
+
+$jobId = [guid]::NewGuid().ToString('N')
+$pendingPath = Join-Path $jobDir "$jobId.pending.json"
+$finalPath = Join-Path $outputDir ([IO.Path]::GetFileNameWithoutExtension($inputFile) + '.mp4')
+$stageDir = Join-Path $outputDir '.autoencode-staging'
+$stagePath = Join-Path $stageDir "$jobId.partial"
+Write-JobRecord -Path $pendingPath -Record @{
+    pid = $PID
+    owner_start = (Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks.ToString()
+    source = $inputFile
+    output = $finalPath
+    staging = $stagePath
+    recording_result = $recordingResult
+    log = $logFilePath
 }
+try {
+if (Test-Path -LiteralPath $finalPath) { throw "既存出力があるため上書きしません: $finalPath" }
+[IO.Directory]::CreateDirectory($stageDir) | Out-Null
 
 # 出力ディレクトリ作成 (存在しない場合)
 if (-not (Test-Path -Path $outputDir -PathType Container)) {
@@ -329,30 +454,62 @@ if (-not (Test-Path -Path $outputDir -PathType Container)) {
 # 出力ファイル名の生成
 $inputBaseName = [System.IO.Path]::GetFileNameWithoutExtension($inputFile)
 $outputFileName = "$inputBaseName.mp4"
-$outputFilePath = Join-Path -Path $outputDir -ChildPath $outputFileName
+$outputFilePath = $stagePath
 
 Write-Log "出力ファイル: $outputFilePath"
 
-# EPG ジャンルに応じた HandBrake GUI プリセットを選択
-$preset = Get-EncodePreset -InputPath $inputFile
-$presetName = $preset.PresetName
-Write-Log "ジャンル: $($preset.Genre)"
-Write-Log "選択プリセット: $presetName ($($preset.Reason))"
+# 映像/音声ストリームを確認し、ラジオ (音声のみ) かテレビかを判定
+$streamInfo = Get-MediaStreamInfo -Path $inputFile
+$isRadio = ($streamInfo.Probed -and (-not $streamInfo.HasVideo) -and $streamInfo.HasAudio)
 
-# HandBrakeCLIの引数リストを作成
-$arguments = @(
-    "-i", "`"$inputFile`"",
-    "-o", "`"$outputFilePath`"",
-    "--preset-import-gui",
-    "--preset", "`"$presetName`""
-)
+if ($isRadio) {
+    $encoderName = "ffmpeg"
+    $encoderPath = $ffmpegPath
+    $presetName = "RadioAudioAAC"
+    Write-Log "種別判定: ラジオ (音声のみ / Duration=$($streamInfo.Duration))"
+    Write-Log "選択プリセット: $presetName (AAC $radioAudioBitrate / .mp4)"
+    if (-not (Get-Command $ffmpegPath -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $ffmpegPath -PathType Leaf)) {
+        Write-Log "エラー: ffmpegが見つかりません: $ffmpegPath"
+        exit 1
+    }
+    $arguments = @(
+        "-n", "-hide_banner", "-nostats", "-loglevel", "warning",
+        "-i", "`"$inputFile`"",
+        "-vn",
+        "-map", "0:a:0",
+        "-c:a", "aac",
+        "-b:a", $radioAudioBitrate,
+        "-movflags", "+faststart", "-f", "mp4",
+        "`"$outputFilePath`""
+    )
+} else {
+    $encoderName = "HandBrake"
+    $encoderPath = $handbrakeCliPath
+    # HandBrakeCLIの存在確認
+    if (-not (Test-Path -Path $handbrakeCliPath -PathType Leaf)) {
+        Write-Log "エラー: HandBrakeCLIが見つかりません: $handbrakeCliPath"
+        exit 1
+    }
+    # EPG ジャンルに応じた HandBrake GUI プリセットを選択
+    $preset = Get-EncodePreset -InputPath $inputFile
+    $presetName = $preset.PresetName
+    Write-Log "ジャンル: $($preset.Genre)"
+    Write-Log "選択プリセット: $presetName ($($preset.Reason))"
+    # HandBrakeCLIの引数リストを作成
+    $arguments = @(
+        "-i", "`"$inputFile`"",
+        "-o", "`"$outputFilePath`"",
+        "-f", "av_mp4", "--preset-import-gui",
+        "--preset", "`"$presetName`""
+    )
+}
 
 Write-Log "エンコード開始: $(Get-Date -Format 'yyyy/MM/dd HH:mm:ss')"
-Write-Log "コマンド: `"$handbrakeCliPath`" $($arguments -join ' ')"
+Write-Log "コマンド: `"$encoderPath`" $($arguments -join ' ')"
 
-# HandBrakeCLIの実行とログリダイレクト
+# エンコーダの実行とログリダイレクト
 $processInfo = New-Object System.Diagnostics.ProcessStartInfo
-$processInfo.FileName = $handbrakeCliPath
+$processInfo.FileName = $encoderPath
 $processInfo.Arguments = $arguments -join ' '
 $processInfo.RedirectStandardOutput = $true
 $processInfo.RedirectStandardError = $true
@@ -363,46 +520,35 @@ $processInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 
 $process = New-Object System.Diagnostics.Process
 $process.StartInfo = $processInfo
-
-# 標準出力と標準エラー出力をログファイルに追記するイベントハンドラ
-$process.EnableRaisingEvents = $true
-$stdOutEvent = Register-ObjectEvent -InputObject $process -EventName OutputDataReceived -Action {
-    if (-not [string]::IsNullOrEmpty($EventArgs.Data)) {
-        # HandBrakeの進捗表示(行頭が)はログに出さないようにする (任意)
-        if ($EventArgs.Data -notmatch '^\r') {
-             ("$($EventArgs.Data)") | Out-File -FilePath $script:logFilePath -Append -Encoding utf8
-        }
+$stderrPath = "$logFilePath.stderr"
+$stderrFile = [IO.File]::Open($stderrPath, 'CreateNew', 'Write', 'Read')
+try {
+    if (-not $process.Start()) { throw "エンコーダを起動できません: $encoderPath" }
+    $stdoutCopy = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+    $stderrCopy = $process.StandardError.BaseStream.CopyToAsync($stderrFile)
+    if (-not $process.WaitForExit(21600000)) {
+        $process.Kill($true)
+        if (-not $process.WaitForExit(30000)) { throw "エンコーダ停止を確認できません" }
+        throw "エンコーダが6時間の実行上限に達しました"
     }
-} -SourceIdentifier StdOutHandler
-$stdErrEvent = Register-ObjectEvent -InputObject $process -EventName ErrorDataReceived -Action {
-    if (-not [string]::IsNullOrEmpty($EventArgs.Data)) {
-        ("ERROR: $($EventArgs.Data)") | Out-File -FilePath $script:logFilePath -Append -Encoding utf8
-    }
-} -SourceIdentifier StdErrHandler
-
-$process.Start() | Out-Null
-$process.BeginOutputReadLine()
-$process.BeginErrorReadLine()
-
-$process.WaitForExit()
-
-# イベントハンドラの解除
-Unregister-Event -SourceIdentifier StdOutHandler
-Unregister-Event -SourceIdentifier StdErrHandler
-$stdOutEvent | Remove-Job
-$stdErrEvent | Remove-Job
-
-$exitCode = $process.ExitCode
+    $stdoutCopy.GetAwaiter().GetResult()
+    $stderrCopy.GetAwaiter().GetResult()
+    $exitCode = $process.ExitCode
+} finally {
+    $stderrFile.Dispose()
+    $process.Dispose()
+}
+Write-Log "終了コード: $exitCode / エンコーダ詳細: $stderrPath"
 
 if ($exitCode -eq 0) {
-    # HandBrake 正常終了
-    Write-Log "HandBrake 正常終了 (終了コード: 0)"
+    # エンコーダ正常終了
+    Write-Log "$encoderName 正常終了 (終了コード: 0)"
 
     # 1. 出力ファイルの存在確認
     if (Test-Path -LiteralPath $outputFilePath -PathType Leaf) {
         Write-Log "出力ファイルが存在します: $outputFilePath"
 
-        # 2. 出力ファイルのサイズ確認 (例: 1MB以上)
+        # 2. 出力ファイルのサイズ確認 (テレビ: 1MB超 / ラジオ: 64KB超)
         $outputFileSize = $null
         try {
             $outputFileSize = (Get-Item -LiteralPath $outputFilePath -ErrorAction Stop).Length
@@ -410,24 +556,58 @@ if ($exitCode -eq 0) {
              Write-Log "エラー: 出力ファイルの情報取得に失敗しました: $($_.Exception.Message)"
              exit 1 # ファイル情報が取れないのは異常
         }
-        
-        if ($outputFileSize -gt 1MB) { # 1MB = 1048576 bytes
+
+        $minOutputBytes = if ($isRadio) { $minRadioOutputBytes } else { $minVideoOutputBytes }
+        if ($outputFileSize -gt $minOutputBytes) {
             Write-Log "出力ファイルのサイズが妥当です ($([Math]::Round($outputFileSize / 1MB, 2)) MB)"
 
+            # ラジオは音声ストリームと再生時間も確認する
+            if ($isRadio) {
+                $outStreamInfo = Get-MediaStreamInfo -Path $outputFilePath
+                if (-not $outStreamInfo.Probed -or -not $outStreamInfo.HasAudio -or ($null -ne $outStreamInfo.Duration -and $outStreamInfo.Duration -le 0)) {
+                    Write-Log "エラー: 出力ファイルの音声検証に失敗しました (Probed=$($outStreamInfo.Probed), HasAudio=$($outStreamInfo.HasAudio), Duration=$($outStreamInfo.Duration))"
+                    try {
+                        Remove-Item -LiteralPath $outputFilePath -Force -ErrorAction SilentlyContinue
+                        Write-Log "不正な出力ファイルを削除しました: $outputFilePath"
+                    } catch {}
+                    Move-ToErrorFolder $inputFile
+                    exit 1
+                }
+                Write-Log "ラジオ出力検証 OK (HasAudio=$($outStreamInfo.HasAudio), Duration=$($outStreamInfo.Duration)s)"
+            }
+
+            $outInfo = Get-MediaStreamInfo -Path $outputFilePath
+            if (-not $outInfo.Probed -or -not $outInfo.HasAudio -or (-not $isRadio -and -not $outInfo.HasVideo) -or $outInfo.Duration -le 0) {
+                Write-Log "エラー: 出力の映像・音声・尺の検証に失敗: $outputFilePath"
+                Move-ToErrorFolder $inputFile
+                exit 1
+            }
+            if ($streamInfo.Duration -gt 0 -and [Math]::Abs($outInfo.Duration - $streamInfo.Duration) -gt [Math]::Max(5, $streamInfo.Duration * 0.02)) {
+                $durationWarning = "入力と出力の尺が一致しません: $($streamInfo.Duration)s / $($outInfo.Duration)s"
+                Write-Log "警告: $durationWarning"
+            }
+            [IO.File]::Move($stagePath, $finalPath)
+            $outputFilePath = $finalPath
+            Write-Log "検証済み出力: $outputFilePath"
             # --- ここまでのチェックをクリア ---
             Write-Log "エンコード成功と判断しました。"
-            # HandBrake の mp4 には字幕が残らないので、TS を消す前に取り出す。
-            Invoke-CaptionExtract -Source $inputFile -Output $outputFilePath
+            if ($isRadio) {
+                Write-Log "[caption] ラジオ (音声のみ) のため放送字幕抽出をスキップします。"
+            } else {
+                # HandBrake の mp4 には字幕が残らないので、TS を消す前に取り出す。
+                Invoke-CaptionExtract -Source $inputFile -Output $outputFilePath
+            }
             # Preserve raw EPG and source/output mapping before irreversible TS deletion.
             try {
                 Save-RecordingEvidence -Source $inputFile -Output $outputFilePath -Preset $presetName
             } catch {
-                Write-Log "警告: 番組情報の同伴保存に失敗しました。TSの削除は従来どおり進めます (元の .program.txt は録画フォルダに残ります): $($_.Exception.Message)"
+                Write-Log "警告: 番組情報の同伴保存に失敗しました。(元の .program.txt は録画フォルダに残ります): $($_.Exception.Message)"
             }
             Write-Log "元のファイルを削除します: $inputFile"
             try {
                 Remove-Item -LiteralPath $inputFile -Force -ErrorAction Stop
                 Write-Log "元のファイルを削除しました。"
+                [IO.File]::Move($pendingPath, ($pendingPath -replace '\.pending\.json$', '.done.json'))
                 # 文字起こしの成否は終了コードに混ぜない
                 Invoke-HaasStt -Output $outputFilePath
                 # 正常終了
@@ -455,14 +635,31 @@ if ($exitCode -eq 0) {
         exit 1
     }
 } else {
-    # HandBrake 異常終了
-    Write-Log "エラー: HandBrake が異常終了しました (終了コード: $exitCode)"
-    # 元ファイルをエラーフォルダへ移動
+    # エンコーダ異常終了
+    Write-Log "エラー: $encoderName が異常終了しました (終了コード: $exitCode)"
     Move-ToErrorFolder $inputFile
+    # Never clean up the source or a completed output as a failed artifact.
+    if (Test-Path -LiteralPath $stagePath -PathType Leaf) {
+        try {
+            Remove-Item -LiteralPath $stagePath -Force -ErrorAction Stop
+        } catch {
+            Write-Log "一時出力を削除できません: $stagePath ($($_.Exception.Message))"
+        }
+    }
     exit 1
 }
 
-# --- メイン処理 --- End ---- 
+# --- メイン処理 --- End ----
 
-
-# --- メイン処理 --- End ---- 
+} catch {
+    Write-Log "エラー: $($_.Exception.Message) (元TSは保持。詳細: $pendingPath)"
+    exit 1
+} finally {
+    if (Test-Path -LiteralPath $pendingPath) {
+        try {
+            [IO.File]::Move($pendingPath, ($pendingPath -replace '\.pending\.json$', '.failed.json'))
+        } catch {
+            Write-Log "失敗記録を確定できません: $($_.Exception.Message)"
+        }
+    }
+}

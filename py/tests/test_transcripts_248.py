@@ -314,7 +314,10 @@ def _fake_exe(path: Path, body: str):
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-@pytest.mark.skipif(not shutil.which("pwsh"), reason="pwsh not installed")
+@pytest.mark.skipif(
+    not all(shutil.which(executable) for executable in ("pwsh", "ffmpeg", "ffprobe")),
+    reason="pwsh, ffmpeg and ffprobe required for encoder integration test",
+)
 @pytest.mark.parametrize("handbrake_ok", [True, False])
 def test_autoencode_exit_code_ignores_transcription_failures(tmp_path, handbrake_ok):
     work = tmp_path / "autoencode"
@@ -323,7 +326,17 @@ def test_autoencode_exit_code_ignores_transcription_failures(tmp_path, handbrake
     out_dir, err_dir, log_dir = tmp_path / "out", tmp_path / "err", tmp_path / "log"
     hb = tmp_path / "HandBrakeCLI"
     if handbrake_ok:
-        _fake_exe(hb, 'while [ "$1" != "-o" ]; do shift; done; head -c 2000000 /dev/zero > "$2"\n')
+        sample = tmp_path / "sample.mp4"
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x96",
+            "-f", "lavfi", "-i", "anullsrc", "-t", "1", "-c:v", "mpeg4",
+            "-c:a", "aac", str(sample),
+        ], check=True, timeout=30)
+        # A valid MP4 free box pads the sample above the production size floor.
+        with sample.open("ab") as f:
+            size = 2 * 1024 * 1024
+            f.write(size.to_bytes(4, "big") + b"free" + bytes(size - 8))
+        _fake_exe(hb, f'while [ "$1" != "-o" ]; do shift; done; cp "{sample}" "$2"\n')
     else:
         _fake_exe(hb, "exit 3\n")
     calls = tmp_path / "calls.txt"
@@ -340,7 +353,8 @@ def test_autoencode_exit_code_ignores_transcription_failures(tmp_path, handbrake
     ts.write_bytes(b"ts")
     (Path(str(ts) + ".program.txt")).write_text("ジャンル : \nニュース - 報道\n\n", encoding="utf-8")
     r = subprocess.run(["pwsh", "-NoProfile", "-File", str(work / "autoencode.ps1"), str(ts)],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "Result": "次の予約開始のためにキャンセルされました"})
     log = "\n".join(p.read_text(encoding="utf-8-sig") for p in log_dir.glob("*.log"))
     if handbrake_ok:
         assert r.returncode == 0, log
