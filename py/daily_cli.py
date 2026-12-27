@@ -17,6 +17,8 @@ from video_pipeline.platform.writer_lock import WriterBusy, workflow_writer
 
 # Scheduled runs wait for a long relocate/dedup to finish, then yield to the next schedule.
 SCHEDULED_LOCK_WAIT_SECONDS = 1800.0
+# Preview copies the live catalog across the recording drive, which can take minutes.
+PREVIEW_SNAPSHOT_TIMEOUT_SECONDS = 300
 from video_pipeline.platform.sqlite_snapshot import online_snapshot
 from video_pipeline.workflows.source_root import (
     SourceRootWorkflowService, SourceRootDryRunConfig, SourceRootApplyConfig,
@@ -126,7 +128,7 @@ def _execute(args, *, preview_workspace=None):
             import shutil
             shutil.copytree(ops / "scripts",workflow_ops / "scripts")
             preview_db = preview_workspace / "cache" / "mediaops.sqlite"
-            online_snapshot(db, preview_db)
+            online_snapshot(db, preview_db, timeout=PREVIEW_SNAPSHOT_TIMEOUT_SECONDS)
             db = preview_db
         epg = parse_last_json_object_line(run_python(PY_ROOT / "ingest_program_txt.py", ["--db",str(db),"--ts-root",args.ts_root,"--apply"]))
         if epg.get("ok") is not True or epg.get("parseFailed",0):
