@@ -42,3 +42,27 @@ def test_production_apply_does_not_create_cache_or_change_approval_semantics(tmp
     monkeypatch.setattr(daily_cli, "_execute", lambda value: ({"ok": True}, 0))
     assert daily_cli.execute(args) == ({"ok": True}, 0)
     assert not (tmp_path / "artifacts").exists()
+
+
+def test_preview_gives_live_catalog_snapshot_time_to_finish(tmp_path, monkeypatch):
+    routes = tmp_path / "routes.yaml"
+    routes.touch()
+    db = tmp_path / "live.sqlite"
+    args = argparse.Namespace(
+        apply=False, scheduled=False, windows_ops_root=str(tmp_path / "ops"),
+        db=str(db), drive_routes=str(routes),
+    )
+
+    class SnapshotReached(Exception):
+        pass
+
+    def snapshot(source, destination, *, timeout):
+        assert source == db
+        assert destination.parent.name == "cache"
+        assert destination.name == "mediaops.sqlite"
+        assert timeout == 300
+        raise SnapshotReached
+
+    monkeypatch.setattr(daily_cli, "online_snapshot", snapshot)
+    with pytest.raises(SnapshotReached):
+        daily_cli.execute(args)
