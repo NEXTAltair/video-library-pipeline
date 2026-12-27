@@ -23,6 +23,7 @@ def read_native_bundle(src, dst):
     quote = lambda value: "'" + value.replace("'", "''") + "'"
     source = definitions + '\n& {\n' + probe + '\n} -Src ' + quote(src) + ' -Dst ' + quote(dst)
     result = run_windows([find_pwsh7_executable(), '-NoProfile', '-NonInteractive', '-Command',
+                             '[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); '
                              '$code=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($code))'],
                             input=source, capture_output=True, text=True, encoding='utf-8',
                             errors='replace', timeout=120)
