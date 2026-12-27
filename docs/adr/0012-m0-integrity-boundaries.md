@@ -43,8 +43,12 @@ backup utilityの名前は日時+descriptor+UUID。失敗した出力は`.failed
 backup一覧には載せない。WAL/SHM/journal sidecarもsnapshotとして数えない。
 relocateはsuccess payloadだけで進まず、snapshot本体の存在とintegrityを確認する。
 
-`rotate_backups`は互換no-opにする。参照不明の古いbackupを件数で削除しない。
-参照付きの保持・可逆整理は後段で実装する。元DBのwhole-snapshot restoreは
+`rotate_backups`は当初no-opだったが、#223で保持方針を実装した。
+自動処理が作った名前 (`pre_relocate_apply` / `pre_apply_reviewed_metadata` + UUID) だけを
+対象に、直近keep件と、`complete`以外のrunの`run.json`が名指しするものを残して削除する。
+`complete`のrunに残る記録は保護の理由にしない。手動・形式不明のbackupは件数で削除しない。
+runの記録を1件でも読めなければ何も削除せず`ok: false`を返す。
+`--action preview`は同じ分類を読み取り専用で返す。元DBのwhole-snapshot restoreは
 独立した明示的admin操作であり、exact-run録画復元へ転用しない。
 
 ### 3. Writer scopeとrevision

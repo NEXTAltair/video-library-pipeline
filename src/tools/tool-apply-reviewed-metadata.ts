@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { byProgramGroupFromPath, chooseSourceJsonl, getExtensionRootDir, latestJsonlFile, looksSwallowedProgramTitle, lowerCompact, resolvePythonScript, runCmd, sha256Short, toToolResult, tsCompact, tsCompactMs } from "./runtime";
+import { backupRotationSummary } from "./tool-db-backup";
 import type { AnyObj, PluginApi, GetCfgFn } from "./types";
 
 const SUBTITLE_SEPARATORS = /[▽▼◇「]/;
@@ -581,12 +582,13 @@ export function registerToolApplyReviewedMetadata(api: PluginApi, getCfg: GetCfg
           });
         }
         // auto rotate after successful backup
-        runCmd("uv", [
+        const backupRotation = backupRotationSummary(runCmd("uv", [
           "run", "python", backupResolved.scriptPath,
           "--db", String(cfg.db || ""),
           "--action", "rotate",
           "--keep", "10",
-        ], backupResolved.cwd);
+          "--ops-root", String(cfg.windowsOpsRoot || ""),
+        ], backupResolved.cwd));
 
         const upsertArgs = [
           "run",
@@ -729,6 +731,7 @@ export function registerToolApplyReviewedMetadata(api: PluginApi, getCfg: GetCfg
 
         return toToolResult({
           ok: r.ok,
+          backupRotation,
           tool: "video_pipeline_apply_reviewed_metadata",
           scriptSource: resolved.source,
           scriptPath: resolved.scriptPath,

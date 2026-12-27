@@ -2,6 +2,7 @@ import { VIDEO_EXTENSIONS } from "./media-extensions";
 import fs from "node:fs";
 import path from "node:path";
 import { getExtensionRootDir, parseJsonObject, resolvePythonScript, runCmd, toToolResult } from "./runtime";
+import { backupRotationSummary } from "./tool-db-backup";
 import type { AnyObj, PluginApi, GetCfgFn } from "./types";
 import { ensureWindowsScripts } from "./windows-scripts-bootstrap";
 
@@ -36,6 +37,7 @@ export function registerToolRelocate(api: PluginApi, getCfg: GetCfgFn) {
         const resolved = resolvePythonScript("relocate_existing_files.py");
         const defaultRootsFile = path.join(getExtensionRootDir(), "rules", "relocate_roots.yaml");
         const scriptsProvision = ensureWindowsScripts(cfg);
+        let backupRotation: AnyObj | null = null;
         if (!scriptsProvision.ok) {
           return toToolResult({
             ok: false,
@@ -98,12 +100,13 @@ export function registerToolRelocate(api: PluginApi, getCfg: GetCfgFn) {
             });
           }
           // auto rotate after successful backup
-          runCmd("uv", [
+          backupRotation = backupRotationSummary(runCmd("uv", [
             "run", "python", backupResolved.scriptPath,
             "--db", String(cfg.db || ""),
             "--action", "rotate",
             "--keep", "10",
-          ], backupResolved.cwd);
+            "--ops-root", String(cfg.windowsOpsRoot || ""),
+          ], backupResolved.cwd));
         }
 
         const driveRoutesPath = cfg.driveRoutesPath
@@ -179,6 +182,7 @@ export function registerToolRelocate(api: PluginApi, getCfg: GetCfgFn) {
         if (parsed) {
           for (const [k, v] of Object.entries(parsed)) out[k] = v;
         }
+        if (backupRotation) out.backupRotation = backupRotation;
         const followUpToolCalls: AnyObj[] = [];
         const roots = Array.isArray(params.roots) ? params.roots.filter((v) => typeof v === "string") : undefined;
         const rootsFilePath = typeof params.rootsFilePath === "string" ? params.rootsFilePath : undefined;
