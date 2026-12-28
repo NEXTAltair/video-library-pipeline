@@ -1,6 +1,6 @@
 # ADR-0013: relocate apply の分割実行と中断回復
 
-- Status: Accepted (relocate のみ実装)
+- Status: Accepted (relocate のみ実装)。同期呼び出しの形は [ADR-0015](0015-detached-relocate-apply-worker.md) で置き換えた
 - Date: 2026-11-11
 - Issue: #138
 - Builds on: ADR-0008, ADR-0009, ADR-0011

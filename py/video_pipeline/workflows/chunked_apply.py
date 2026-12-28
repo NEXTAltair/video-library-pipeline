@@ -6,8 +6,9 @@ Here a call moves bounded chunks within a time budget. Each chunk has its own
 receipt log, is recorded in the DB right after it finishes, and the run keeps
 durable state under ``apply/``. A call that dies mid-chunk leaves ``inFlight``
 set; ``reconcile_relocate_apply`` settles it before moving anything else.
+Public calls run the chunks in a detached worker (issue #213, apply_worker.py).
 
-Out of scope here (see ADR-0013): durable job service, native exclusion, and
+Out of scope here (see ADR-0013): durable job service and
 temp-name copies in apply_move_plan.ps1 (shared with dedup).
 """
 
@@ -22,10 +23,15 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import apply_worker
 from .models import NextAction, WorkflowPhase
 
 DEFAULT_CHUNK_ROWS = 10
-# Must stay well below the public tool deadline (30 min in src/platform/runtime.ts).
+# A chunk holds the ops-wide writer scope and is recorded in the DB only when it
+# ends. At the observed ~11 MB/s, 5 GiB takes about eight minutes.
+DEFAULT_CHUNK_BYTES = 5 * 1024 * 1024 * 1024
+# In-process applies only; must stay well below the public tool deadline (30 min in
+# src/platform/runtime.ts). The detached worker is not limited by it.
 DEFAULT_BUDGET_SECONDS = 20 * 60
 
 STATE_NAME = "relocate_apply_state.json"
@@ -103,6 +109,26 @@ def pending_rows(state: dict[str, Any], plan_rows: list[dict[str, Any]]) -> list
     return [row for row in plan_rows if str(row.get("src")) not in done]
 
 
+def bounded_chunk(rows: list[dict[str, Any]], max_rows: int, max_bytes: int) -> list[dict[str, Any]]:
+    """Choose a row- and byte-bounded chunk; never split a single file move."""
+    selected: list[dict[str, Any]] = []
+    total = 0
+    for row in rows:
+        if len(selected) >= max_rows:
+            break
+        precondition = row.get("precondition")
+        size = precondition.get("size_bytes", 0) if isinstance(precondition, dict) else 0
+        try:
+            size = max(0, int(size or 0))
+        except (TypeError, ValueError):
+            size = 0
+        if selected and total + size > max_bytes:
+            break
+        selected.append(row)
+        total += size
+    return selected
+
+
 def candidate_row(state: dict[str, Any], chunk_index: int) -> dict[str, Any] | None:
     """First row of an interrupted chunk without a receipt: the only one that can be mid-move."""
     chunk = next((c for c in state["chunks"] if c["index"] == chunk_index), None)
@@ -125,6 +151,7 @@ def progress(run_dir: Path) -> dict[str, Any] | None:
     failed = sum(1 for rec in receipts.values() if not parent_move_succeeded(rec))
     in_flight = state.get("inFlight")
     settlement = state.get("settlement")
+    owner = apply_worker.running_owner(run_dir, state)
     return {
         "total": len(plan_rows),
         "done": len(receipts),
@@ -136,7 +163,10 @@ def progress(run_dir: Path) -> dict[str, Any] | None:
         "updatedAt": state.get("updatedAt"),
         "inFlight": in_flight,
         "settlement": settlement,
-        "state": "interrupted" if in_flight else ("settlement_required" if settlement else "ready"),
+        "state": ("running" if owner else "interrupted" if in_flight
+                  else "settlement_required" if settlement else "ready"),
+        "runningOwner": owner,
+        "worker": apply_worker.read_record(run_dir),
         "logs": [c["log"] for c in state["chunks"]],
     }
 
@@ -167,6 +197,12 @@ def applying_next_actions(run: Any, run_dir: Path) -> list[NextAction]:
             params={"runId": run.run_id, "resumeAction": name}, requires_human_input=human,
         )
 
+    if info is not None and info["state"] == "running":
+        # Nothing to resume: a repeated action would only report the same state.
+        return [NextAction(
+            action="check_relocate_apply_status", label="Wait, then check the running relocate apply",
+            tool="video_pipeline_status", params={"runId": run.run_id}, requires_human_input=False,
+        )]
     if info is None or info["state"] == "interrupted":
         return [action("reconcile_relocate_apply", "Reconcile interrupted relocate apply", False)]
     if info["state"] == "settlement_required":

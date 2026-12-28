@@ -315,8 +315,11 @@ def test_native_missing_log_only_admits_untouched_source_bundle(tmp_path,moved):
 @pytest.mark.parametrize('override',[False,True])
 def test_public_missing_log_returns_continue_only_after_readonly_inspection(tmp_path,override):
     e,state,log=bundle_env(tmp_path);log.unlink()
+    # Past the grace period in which a mover may still be about to create its log (#213).
+    state['inFlight']['since']='2026-01-01T00:00:00+09:00'
     if override:
-        state['onDstExists']='rename_suffix';chunked_apply.save_state(e.store.run_dir(e.run_id),state,'now')
+        state['onDstExists']='rename_suffix'
+    chunked_apply.save_state(e.store.run_dir(e.run_id),state,'now')
     service=e.service();calls=[]
     def ps(script,args):
         assert args[args.index('-Mode')+1]=='inspect' and args[args.index('-LogSha256')+1]=='absent'

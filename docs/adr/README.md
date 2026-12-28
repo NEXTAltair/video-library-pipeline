@@ -20,6 +20,7 @@
 | [ADR-0012](0012-m0-integrity-boundaries.md) | Accepted | M0: run-bound metadata、一括transaction、online snapshot、writer排他、失敗判定 |
 | [ADR-0013](0013-chunked-recoverable-relocate-apply.md) | Accepted | relocate applyの分割実行、`applying` phase、中断の回収(M3の最小部分) |
 | [ADR-0014](0014-encoder-deploy-and-transcripts.md) | Accepted | 録画後バッチの配置ツール、放送字幕・Haas文字起こしの保存/索引/後追い/検索 |
+| [ADR-0015](0015-detached-relocate-apply-worker.md) | Accepted | relocate applyを切り離したworkerで実行、実行中の判定、二重起動の防止 |
 
 `ADR-0008` は #108 以降の現行 V2 公開 tool surface の基準である。`ADR-0004` は V1/legacy orchestration の背景として残すが、現行の公開 tool 一覧ではない。
 

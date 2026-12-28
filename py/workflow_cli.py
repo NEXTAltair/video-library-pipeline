@@ -13,7 +13,7 @@ from video_pipeline.platform.resources import default_program_aliases
 from run_metadata_batches_promptv1 import HintLoadFailure, _load_hints_with_status
 from video_pipeline.platform.pathscan_common import windows_to_wsl_path
 from video_pipeline.workflows.relocate import metadata_reextract_action, subset_plan_actions, planned_metadata_action, available_planned_metadata_action, planned_metadata_retry_action, placed_metadata_actions
-from video_pipeline.workflows import accepted_replan, chunked_apply, idle_runs
+from video_pipeline.workflows import accepted_replan, apply_worker, chunked_apply, idle_runs
 from video_pipeline.workflows import (
     NextAction,
     RelocateApplyConfig,
@@ -465,7 +465,9 @@ def _cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         )
         return _with_current_next_actions(store, result.to_dict())
     if run.flow == "relocate":
-        result = RelocateWorkflowService().resume(
+        # A public call never moves files itself: it starts a detached worker and reports (#213).
+        launcher = apply_worker.launch if apply_worker.supported() else None
+        result = RelocateWorkflowService(apply_launcher=launcher).resume(
             RelocateApplyConfig(
                 windows_ops_root=args.windows_ops_root,
                 run_id=args.run_id,
@@ -486,6 +488,12 @@ def _cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         )
         return _with_current_next_actions(store, result.to_dict())
     raise ValueError(f"unsupported run flow: {run.flow}")
+
+
+def _cmd_apply_worker(args: argparse.Namespace) -> dict[str, Any]:
+    """Internal: the process behind a running relocate apply. Started only by resume."""
+    config = RelocateApplyConfig(windows_ops_root=args.windows_ops_root, run_id=args.run_id)
+    return RelocateWorkflowService().run_apply_worker(config, args.action, args.lock_fd)
 
 
 def _cmd_status(args: argparse.Namespace) -> dict[str, Any]:
@@ -634,6 +642,12 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--acceptance", choices=["agent_accepted", "human_confirmed"], default="agent_accepted")
     resume.add_argument("--human-confirmation-json", default="")
 
+    worker = sub.add_parser("apply-worker")
+    worker.add_argument("--windows-ops-root", required=True)
+    worker.add_argument("--run-id", required=True)
+    worker.add_argument("--action", choices=apply_worker.WORKER_ACTIONS, required=True)
+    worker.add_argument("--lock-fd", type=int, required=True)
+
     status = sub.add_parser("status")
     status.add_argument("--windows-ops-root", required=True)
     status.add_argument("--run-id", default="")
@@ -655,7 +669,7 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        commands = {"start": _cmd_start, "resume": _cmd_resume,
+        commands = {"start": _cmd_start, "resume": _cmd_resume, "apply-worker": _cmd_apply_worker,
                     "status": _cmd_status, "inspect-artifact": _cmd_inspect_artifact}
         # Helpers may log, but the protocol always has exactly one JSON object.
         with redirect_stdout(sys.stderr):
