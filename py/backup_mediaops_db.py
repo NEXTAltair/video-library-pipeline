@@ -154,14 +154,26 @@ def restore_db(db_path: str, backup_path: str) -> tuple[bool, str]:
 _AUTO_BACKUP = re.compile(
     r"^\d{8}_\d{6}_(?:pre_relocate_apply|pre_apply_reviewed_metadata)_[0-9a-f]{32}$"
 )
-_BACKUP_MENTION = re.compile(r"[^\\/\"\s]+\.bak_\d{8}_\d{6}[A-Za-z0-9_.-]*[A-Za-z0-9]")
 
 
 class RetentionError(ValueError):
     """参照を確認できない。何も削除していない。"""
 
 
-def _run_references(ops_root: str) -> dict[str, list[str]]:
+def _strings(value):
+    """JSONの値とキーに含まれる文字列。"""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _run_references(ops_root: str, names: list[str]) -> dict[str, list[str]]:
     """完了していないrunが名指しするバックアップ名 -> run_id。
 
     completeのrunは処理を終えているので保護しない。それ以外 (failed、blocked、
@@ -177,7 +189,8 @@ def _run_references(ops_root: str) -> dict[str, list[str]]:
         manifest = run_dir / "run.json"
         try:
             text = manifest.read_text(encoding="utf-8")
-            phase = json.loads(text)["phase"]
+            data = json.loads(text)
+            phase = data["phase"]
         except FileNotFoundError as e:
             # 正規の計画を直接適用した記録にはrun.jsonが無い。DB反映か中断整理の
             # 完了記録があれば終わった作業とみなし、無ければ従来どおり中止する。
@@ -189,8 +202,11 @@ def _run_references(ops_root: str) -> dict[str, list[str]]:
             raise RetentionError(f"run manifest is not readable: {manifest}: {e}") from e
         if phase == "complete":
             continue
-        for name in set(_BACKUP_MENTION.findall(text)):
-            refs.setdefault(name, []).append(run_dir.name)
+        # 名前を正規表現で切り出すと空白や非ASCIIを含むDB名を取りこぼすので、実在する名前で照合する。
+        mentions = "\n".join(t for t in _strings(data) if ".bak_" in t)
+        for name in names:
+            if name in mentions:
+                refs.setdefault(name, []).append(run_dir.name)
     return refs
 
 
@@ -205,7 +221,7 @@ def classify_backups(db_path: str, ops_root: str, keep: int = 10) -> list[dict]:
     if not str(ops_root or "").strip():
         raise RetentionError("ops root is required to check run references")
     backups = list_backups(db_path)
-    refs = _run_references(ops_root)
+    refs = _run_references(ops_root, [os.path.basename(item["path"]) for item in backups])
     prefix = os.path.basename(db_path) + ".bak_"
     auto_seen = 0
     for item in backups:

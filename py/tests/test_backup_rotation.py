@@ -120,3 +120,18 @@ def test_direct_apply_without_manifest_needs_a_completion_record(ops, marker):
     assert old.exists()
     (apply_dir / marker).write_text("{}", encoding="utf-8")
     assert rotate_backups(db(ops), keep=0, ops_root=str(ops)) == (1, [str(old)])
+
+
+@pytest.mark.parametrize("db_name", ["media ops.sqlite", "録画 台帳.sqlite"])
+def test_reference_protects_backup_when_db_name_has_spaces_or_non_ascii(ops, db_name):
+    live = ops / "db" / db_name
+    live.write_bytes(b"db")
+    name = f"{db_name}.bak_20261201_000001_pre_relocate_apply_{1:032x}"
+    held = ops / "db" / name
+    held.write_bytes(b"x")
+    d = ops / "runs" / "run_failed"
+    d.mkdir()
+    # json.dumpsの既定は非ASCIIを\\uXXXXにする。
+    (d / "run.json").write_text(json.dumps({"phase": "failed", "artifacts": {"b": {"path": "B:\\db\\" + name}}}), encoding="utf-8")
+    assert rotate_backups(str(live), keep=0, ops_root=str(ops)) == (0, [])
+    assert held.exists()
