@@ -73,6 +73,8 @@ V2 の公開 OpenClaw tool surface は次の4つ。
 - `video_pipeline_start`: `flow` を指定して run を開始する。
 - `video_pipeline_resume`: `runId` と `nextActions` に対応する action で既存 run を継続する。
 - `video_pipeline_status`: run 単位または recent runs / open gates / latest artifacts を確認する。
+  元ファイルが全部なくなった sourceRoot の計画は `planExpired` (理由と件数) を付け、適用の代わりに
+  `complete_expired_source_root_plan` (ファイルもDBも触らずrunを閉じる) を返す。ドライブを読めない時は失効と扱わない。
 - `video_pipeline_inspect_artifact`: `runId` + `artifactId` で artifact metadata、checksum、preview、関連 gate を確認する。
 
 relocate のレビュー候補にファイル名の日付との不一致がある場合、`nextActions` は

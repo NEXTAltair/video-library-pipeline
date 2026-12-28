@@ -13,7 +13,7 @@ from video_pipeline.platform.resources import default_program_aliases
 from run_metadata_batches_promptv1 import HintLoadFailure, _load_hints_with_status
 from video_pipeline.platform.pathscan_common import windows_to_wsl_path
 from video_pipeline.workflows.relocate import metadata_reextract_action, subset_plan_actions, planned_metadata_action, available_planned_metadata_action, planned_metadata_retry_action, placed_metadata_actions
-from video_pipeline.workflows import accepted_replan, apply_worker, chunked_apply, idle_runs
+from video_pipeline.workflows import accepted_replan, apply_worker, chunked_apply, expired_plan, idle_runs
 from video_pipeline.workflows import (
     NextAction,
     RelocateApplyConfig,
@@ -61,9 +61,12 @@ def _hints_status(path: str | None = None) -> dict[str, Any]:
         return {"ok": False, **exc.status}
 
 
-def _run_to_status(run: Any, *, include_artifacts: bool, run_dir: Path | None = None) -> dict[str, Any]:
+def _run_to_status(run: Any, *, include_artifacts: bool, run_dir: Path | None = None,
+                   expired: dict[str, Any] | None = None) -> dict[str, Any]:
     payload = run.to_dict()
-    payload["nextActions"] = [action.to_dict() for action in _next_actions_for_run(run, run_dir)]
+    payload["nextActions"] = [action.to_dict() for action in _next_actions_for_run(run, run_dir, expired)]
+    if expired:
+        payload["planExpired"] = expired
     apply_progress = chunked_apply.progress(run_dir) if run_dir is not None and run.phase == "applying" else None
     if apply_progress is not None:
         payload["applyProgress"] = apply_progress
@@ -93,6 +96,7 @@ def _run_to_status(run: Any, *, include_artifacts: bool, run_dir: Path | None = 
                 "nextActions",
                 "applyProgress",
                 "acceptedReplanDiagnostic",
+                "planExpired",
             )
             if key in payload
         }
@@ -118,7 +122,10 @@ def _artifact_planned_count(run: Any, artifact_id: str) -> int | None:
     return planned if isinstance(planned, int) and not isinstance(planned, bool) else None
 
 
-def _next_actions_for_run(run: Any, run_dir: Path | None = None) -> list[NextAction]:
+def _next_actions_for_run(run: Any, run_dir: Path | None = None,
+                          expired: dict[str, Any] | None = None) -> list[NextAction]:
+    if expired:
+        return [expired_plan.completion_action(run.run_id, expired)]
     recovery = accepted_replan.pending_action(run)
     if recovery:
         return [recovery]
@@ -325,7 +332,8 @@ def _with_current_next_actions(store: WorkflowStore, payload: dict[str, Any]) ->
         try:
             run_id = str(payload.get("runId") or "")
             run = store.read_run(run_id)
-            payload["nextActions"] = [item.to_dict() for item in _next_actions_for_run(run, store.run_dir(run_id))]
+            payload["nextActions"] = [item.to_dict() for item in _next_actions_for_run(
+                run, store.run_dir(run_id), expired_plan.find_expired([run]).get(run_id))]
         except Exception:
             pass
     return payload
@@ -391,7 +399,8 @@ def _cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
             "outcome": "resume_action_required",
             "artifacts": [],
             "gates": [],
-            "nextActions": [item.to_dict() for item in _next_actions_for_run(run, store.run_dir(run.run_id))],
+            "nextActions": [item.to_dict() for item in _next_actions_for_run(
+                run, store.run_dir(run.run_id), expired_plan.find_expired([run]).get(run.run_id))],
             "diagnostics": [{
                 "code": "resume_action_required",
                 "severity": "error",
@@ -500,28 +509,32 @@ def _cmd_status(args: argparse.Namespace) -> dict[str, Any]:
     store = _store(args.windows_ops_root)
     hints = _hints_status(getattr(args, "hints_path", "") or None)
     if args.run_id:
+        run = store.read_run(args.run_id)
         return {
             "ok": True,
             "hints": hints,
-            "run": _run_to_status(store.read_run(args.run_id), include_artifacts=args.include_artifacts,
-                                  run_dir=store.run_dir(args.run_id)),
+            "run": _run_to_status(run, include_artifacts=args.include_artifacts, run_dir=store.run_dir(run.run_id),
+                                  expired=expired_plan.find_expired([run]).get(run.run_id)),
         }
 
     runs_root = store.runs_root
-    runs: list[dict[str, Any]] = []
+    page: list[Any] = []
     full_runs: list[dict[str, Any]] = []
     if runs_root.exists():
         manifests = sorted(runs_root.glob("*/run.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         for manifest in manifests:
-            beyond_page = len(runs) >= args.limit
+            beyond_page = len(page) >= args.limit
             # Past the requested page only runs with an open gate matter; skip parsing the rest.
             if beyond_page and not args.include_artifacts and '"status": "open"' not in manifest.read_text(encoding="utf-8"):
                 continue
             run = store.read_run(manifest.parent.name)
             full_runs.append(run.to_dict())
             if not beyond_page:
-                runs.append(_run_to_status(run, include_artifacts=args.include_artifacts,
-                                           run_dir=store.run_dir(run.run_id)))
+                page.append(run)
+    # One probe for the whole page: each Windows process costs far more than the paths in it.
+    expired = expired_plan.find_expired(page)
+    runs = [_run_to_status(run, include_artifacts=args.include_artifacts, run_dir=store.run_dir(run.run_id),
+                           expired=expired.get(run.run_id)) for run in page]
     open_gates = []
     open_gates_total = 0
     stale_open_gates = 0
