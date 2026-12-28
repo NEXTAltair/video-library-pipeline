@@ -388,8 +388,13 @@ def register_custom_functions(con: sqlite3.Connection) -> None:
     con.create_function("normalize_program_key", 1, normalize_program_key)
 
 
+# A read of the whole catalog on the recording drive takes tens of seconds; a
+# shorter wait stops an unattended relocate worker at its next receipt update.
+BUSY_TIMEOUT_SECONDS = 120.0
+
+
 def connect_db(db_path: str) -> sqlite3.Connection:
-    con = sqlite3.connect(db_path)
+    con = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_SECONDS)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     register_custom_functions(con)

@@ -433,3 +433,36 @@ def test_bounded_chunk_tolerates_missing_or_invalid_preconditions():
 
     rows = [{"precondition": None}, {"precondition": "invalid"}, {}]
     assert bounded_chunk(rows, max_rows=10, max_bytes=100) == rows
+
+
+def test_receipt_update_waits_for_a_passing_reader(tmp_path):
+    import sqlite3
+    import threading
+    import time
+
+    from video_pipeline.db.mediaops_schema import connect_db
+
+    db = tmp_path / "busy.sqlite"
+    con = connect_db(str(db))
+    con.execute("CREATE TABLE t(x)")
+    con.execute("INSERT INTO t VALUES(1)")
+    con.commit()
+    opened = threading.Event()
+
+    def read():
+        reader = sqlite3.connect(db)
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM t").fetchall()
+        opened.set()
+        time.sleep(6)  # longer than sqlite3's default wait
+        reader.rollback()
+        reader.close()
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    opened.wait()
+    con.execute("INSERT INTO t VALUES(2)")
+    con.commit()
+    thread.join()
+    assert con.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 2
+    con.close()
