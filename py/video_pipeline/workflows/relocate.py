@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from time import monotonic
 from tempfile import TemporaryDirectory
 from dataclasses import dataclass, field
@@ -41,14 +42,19 @@ from .source_root import (
     string_array,
     write_json,
 )
-from . import accepted_replan, chunked_apply, relocate_metadata_scope
+from . import accepted_replan, apply_worker, chunked_apply, relocate_metadata_scope
 from .store import WorkflowStore, sha256_file
-from video_pipeline.platform.writer_lock import serialized_workflow
+from video_pipeline.platform.writer_lock import WriterBusy, serialized_workflow
 from video_pipeline.platform.sqlite_snapshot import check_integrity
 from video_pipeline.application.reviewed_metadata import PLACED_REVIEW_GATE_TYPE, apply_reviewed_metadata
 
 PythonRunner = Callable[[Path, list[str], str | None], str]
 PowerShellRunner = Callable[[str, list[str]], dict[str, Any]]
+# (ops_root, run_id, run_dir, action) -> process handle, or None when a worker already runs.
+ApplyLauncher = Callable[[Path, str, Path, str], Any]
+
+APPLY_IN_PROGRESS = "relocate_apply_in_progress"
+APPLY_ACTIONS = frozenset({"apply_relocate_move_plan", *apply_worker.WORKER_ACTIONS})
 
 
 # The request was wrong, not the run: report it and leave the run resumable.
@@ -371,7 +377,13 @@ class RelocateWorkflowService:
         py_root: Path | None = None,
         chunk_rows: int = chunked_apply.DEFAULT_CHUNK_ROWS,
         budget_seconds: float = chunked_apply.DEFAULT_BUDGET_SECONDS,
+        apply_launcher: ApplyLauncher | None = None,
+        worker_wait_seconds: float = apply_worker.DEFAULT_WAIT_SECONDS,
     ) -> None:
+        # Without a launcher the apply runs inside the call, holding the writer scope.
+        self.apply_launcher = apply_launcher
+        self.worker_wait_seconds = float(worker_wait_seconds)
+        self._launched: Any = None
         self.python_runner = python_runner
         self.powershell_runner = powershell_runner
         self.chunk_rows = max(1, int(chunk_rows))
@@ -428,9 +440,35 @@ class RelocateWorkflowService:
                 outcome="relocate_dry_run_failed",
             )
 
-    @serialized_workflow
     def resume(self, config: RelocateApplyConfig, *, action: str = "apply_relocate_move_plan") -> WorkflowResult:
+        if action not in APPLY_ACTIONS:
+            return self._resume_serialized(config, action=action)
         store = WorkflowStore(local_path_from_any(config.windows_ops_root))
+        # Before the writer scope: a running worker owns it for most of its life.
+        running = self._running_apply_result(store, config.run_id)
+        if running is not None:
+            return running
+        self._launched = None
+        try:
+            result = self._resume_serialized(config, action=action)
+        except WriterBusy:
+            running = self._running_apply_result(store, config.run_id)
+            if running is None:
+                raise
+            return running
+        if self._launched is None:
+            return result
+        # The writer scope is free again, so the worker can proceed while we wait briefly.
+        return self._await_worker(store, config.run_id, self._launched)
+
+    @serialized_workflow
+    def _resume_serialized(self, config: RelocateApplyConfig, *, action: str) -> WorkflowResult:
+        store = WorkflowStore(local_path_from_any(config.windows_ops_root))
+        if action in APPLY_ACTIONS:
+            # Another call may have started a worker while this one waited for the scope.
+            running = self._running_apply_result(store, config.run_id)
+            if running is not None:
+                return running
         if action == accepted_replan.ACTION:
             return self._resume_accepted_replan(store, config)
         if store.manifest_path(config.run_id).exists():
@@ -689,7 +727,7 @@ class RelocateWorkflowService:
                 "settlement": None,
                 "dbSummaries": [],
             }, now)
-            return self._run_chunks(store, config.run_id)
+            return self._dispatch_apply(store, config.run_id, apply_worker.CONTINUE_ACTION)
         except RelocateApplyRejected as exc:
             return self._block_apply(store, config.run_id, "relocate_apply_rejected", exc.diagnostic)
         except Exception as exc:
@@ -739,6 +777,90 @@ class RelocateWorkflowService:
             diagnostics=[*run.diagnostics, *transient],
         )
 
+    def _running_apply_result(self, store: WorkflowStore, run_id: str) -> WorkflowResult | None:
+        """The answer to any apply action while a worker or its Windows mover is alive."""
+        if not store.manifest_path(run_id).exists():
+            return None
+        run = store.read_run(run_id)
+        if run.flow != WorkflowFlow.RELOCATE.value or run.phase != WorkflowPhase.APPLYING.value:
+            return None
+        run_dir = store.run_dir(run_id)
+        if apply_worker.running_owner(run_dir, chunked_apply.load_state(run_dir)) is None:
+            return None
+        return self._apply_result(store, run_id, ok=True, outcome=apply_worker.RUNNING_OUTCOME)
+
+    def _dispatch_apply(self, store: WorkflowStore, run_id: str, action: str) -> WorkflowResult:
+        """Hand validated work to a detached worker, or do it here without a launcher."""
+        if self.apply_launcher is None:
+            return self._perform_apply_action(store, run_id, action)
+        try:
+            handle = self.apply_launcher(store.windows_ops_root, run_id, store.run_dir(run_id), action)
+        except Exception as exc:
+            # No file was touched: the run stays applying and the same action can be repeated.
+            return self._apply_result(store, run_id, ok=False, outcome="relocate_apply_worker_start_failed",
+                                      diagnostics=[Diagnostic(
+                                          code="relocate_apply_worker_start_failed", severity=DiagnosticSeverity.ERROR,
+                                          message=str(exc), details={"exceptionType": type(exc).__name__})])
+        self._launched = handle
+        return self._apply_result(store, run_id, ok=True, outcome=apply_worker.RUNNING_OUTCOME)
+
+    def _perform_apply_action(
+        self, store: WorkflowStore, run_id: str, action: str, *, single_chunk: bool = False,
+    ) -> WorkflowResult:
+        state = chunked_apply.load_state(store.run_dir(run_id))
+        if action == "reconcile_relocate_apply":
+            return self._reconcile(store, run_id, state)
+        if action == "settle_interrupted_move":
+            return self._settle(store, run_id, state)
+        return self._run_chunks(store, run_id, single_chunk=single_chunk)
+
+    def run_apply_worker(self, config: RelocateApplyConfig, action: str, lock_fd: int) -> dict[str, Any]:
+        """Body of the detached process started by ``apply_worker.launch``."""
+        store = WorkflowStore(local_path_from_any(config.windows_ops_root))
+        run_id = config.run_id
+
+        def step(name: str) -> WorkflowResult:
+            # The writer scope was free since the previous chunk; trust only what is on disk.
+            run = store.read_run(run_id)
+            state = chunked_apply.load_state(store.run_dir(run_id))
+            if run.phase != WorkflowPhase.APPLYING.value or state is None:
+                return self._apply_result(store, run_id, ok=False, outcome="relocate_apply_not_in_progress")
+            if name == apply_worker.CONTINUE_ACTION and (state.get("inFlight") or state.get("settlement")):
+                return self._apply_result(store, run_id, ok=False, outcome="relocate_apply_interrupted")
+            return self._perform_apply_action(store, run_id, name, single_chunk=True)
+
+        return apply_worker.run(store.windows_ops_root, store.run_dir(run_id), action, lock_fd, step,
+                                in_progress=APPLY_IN_PROGRESS)
+
+    def _await_worker(self, store: WorkflowStore, run_id: str, handle: Any) -> WorkflowResult:
+        try:
+            exit_code = handle.wait(timeout=self.worker_wait_seconds)
+        except subprocess.TimeoutExpired:
+            running = self._running_apply_result(store, run_id)
+            if running is not None:
+                return running
+            try:
+                exit_code = handle.wait(timeout=5)  # the run just ended; let its process follow
+            except subprocess.TimeoutExpired:
+                exit_code = None
+        record = apply_worker.read_record(store.run_dir(run_id)) or {}
+        diagnostics = []
+        ok, outcome = bool(record.get("ok")), str(record.get("outcome") or "")
+        if not record.get("finishedAt") or record.get("error"):
+            ok, outcome = False, "relocate_apply_worker_failed"
+            diagnostics.append(Diagnostic(
+                code=outcome, severity=DiagnosticSeverity.ERROR,
+                message=str(record.get("error") or "the apply worker exited without a result"),
+                details={"exitCode": exit_code, "log": record.get("log"),
+                         "exceptionType": record.get("exceptionType")}))
+        run = store.read_run(run_id)
+        if run.phase == WorkflowPhase.APPLYING.value or diagnostics:
+            return self._apply_result(store, run_id, ok=ok, outcome=outcome, diagnostics=diagnostics)
+        actions = ([chunked_apply.replan_failed_action("relocate")]
+                   if outcome == "relocate_apply_partial" else None)
+        return self._result(ok=ok, store=store, run_id=run_id, phase=run.phase, outcome=outcome,
+                            next_actions=actions)
+
     def _db_update(self, state: dict[str, Any], log_path: Path) -> dict[str, Any]:
         raw = self.python_runner(
             self.py_root / "update_db_paths_from_move_apply.py",
@@ -785,12 +907,13 @@ class RelocateWorkflowService:
     def _persist_diagnostic(self, store: WorkflowStore, run_id: str, diagnostic: Diagnostic) -> None:
         self._append_diagnostic(store, run_id, diagnostic)
 
-    def _run_chunks(self, store: WorkflowStore, run_id: str) -> WorkflowResult:
+    def _run_chunks(self, store: WorkflowStore, run_id: str, *, single_chunk: bool = False) -> WorkflowResult:
         run_dir, ops_win, scripts_win = self._paths(store, run_id)
         state = chunked_apply.load_state(run_dir)
         plan_rows = chunked_apply.read_plan_rows(Path(state["internalPlan"]))
         deadline = chunked_apply.monotonic() + self.budget_seconds
         longest = 0.0
+        moved_chunk = False
         try:
             self._flush_db(run_dir, state)
         except Exception as exc:
@@ -799,8 +922,8 @@ class RelocateWorkflowService:
             pending = chunked_apply.pending_rows(state, plan_rows)
             if not pending:
                 return self._finalize_apply(store, run_id)
-            if longest and chunked_apply.monotonic() + longest * 1.5 > deadline:
-                return self._apply_result(store, run_id, ok=True, outcome="relocate_apply_in_progress")
+            if moved_chunk and (single_chunk or chunked_apply.monotonic() + longest * 1.5 > deadline):
+                return self._apply_result(store, run_id, ok=True, outcome=APPLY_IN_PROGRESS)
             rows = chunked_apply.bounded_chunk(
                 pending, self.chunk_rows, chunked_apply.DEFAULT_CHUNK_BYTES,
             )
@@ -831,6 +954,9 @@ class RelocateWorkflowService:
                 if not log_p.exists():
                     raise RuntimeError("apply_move_plan.ps1 produced no receipt log")
             except Exception as exc:
+                # The mover's call ended: a missing receipt log is not a mover that is still starting.
+                state["inFlight"]["callReturned"] = True
+                chunked_apply.save_state(run_dir, state, now_iso())
                 self._persist_diagnostic(store, run_id, Diagnostic(
                     code="relocate_apply_chunk_interrupted", severity=DiagnosticSeverity.ERROR,
                     message=str(exc), details={"chunk": index, "exceptionType": type(exc).__name__},
@@ -844,6 +970,7 @@ class RelocateWorkflowService:
             except Exception as exc:
                 return self._db_update_failed(store, run_id, exc)
             longest = max(longest, chunked_apply.monotonic() - started)
+            moved_chunk = True
 
     def _db_update_failed(self, store: WorkflowStore, run_id: str, exc: Exception) -> WorkflowResult:
         diagnostic = Diagnostic(
@@ -938,10 +1065,13 @@ class RelocateWorkflowService:
                 code="relocate_apply_state_missing", severity=DiagnosticSeverity.ERROR,
                 message="applying run has no apply state file", details={"runId": run_id},
             ))
-        if action == "reconcile_relocate_apply":
-            return self._reconcile(store, run_id, state)
-        if action == "settle_interrupted_move":
-            return self._settle(store, run_id, state)
+        if apply_worker.native_mover_active(state):
+            # Reachable for a just adopted legacy apply, whose mover had no state to check before.
+            return self._apply_result(store, run_id, ok=True, outcome=apply_worker.RUNNING_OUTCOME)
+        if action == "settle_interrupted_move" and not state.get("settlement"):
+            return self._settle(store, run_id, state)  # rejects the call
+        if action != apply_worker.CONTINUE_ACTION:
+            return self._dispatch_apply(store, run_id, action)
         if state.get("inFlight") or state.get("settlement"):
             code = "relocate_apply_interrupted" if state.get("inFlight") else "relocate_apply_settlement_required"
             return self._reject_call(run, "relocate_apply_action_rejected", Diagnostic(
@@ -949,7 +1079,7 @@ class RelocateWorkflowService:
                 message="an earlier call was interrupted; follow nextActions before continuing",
                 details={"runId": run_id, "inFlight": state.get("inFlight"), "settlement": state.get("settlement")},
             ))
-        return self._run_chunks(store, run_id)
+        return self._dispatch_apply(store, run_id, action)
 
     def _adopt_legacy_apply(self, store: WorkflowStore, run_id: str) -> None:
         """Bring a run whose apply died before chunked state existed under chunked control.

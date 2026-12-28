@@ -21,6 +21,7 @@ LINUX_ONLY = {
     "transcripts_cli.py": 1,  # detached sys.executable run-plan worker
     "unwatched_pipeline_runner.py": 1,
     "video_pipeline/domain/recording_dedup.py": 1,  # Linux ffprobe
+    "video_pipeline/workflows/apply_worker.py": 1,  # detached sys.executable apply worker
     "video_pipeline/workflows/source_root.py": 1,
 }
 WINDOWS_HINTS = re.compile(r"\.exe\b|pwsh|/mnt/c/|find_pwsh7_executable|_pwsh\(|\blocal\(")

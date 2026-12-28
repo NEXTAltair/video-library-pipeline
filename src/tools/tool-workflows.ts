@@ -59,7 +59,7 @@ function recoveryHint(args: string[]): AnyObj {
   return {
     runId,
     recovery: "Execution may have partly completed. Call video_pipeline_status with this runId and "
-      + "follow its nextActions (an applying run offers reconcile_relocate_apply). Do not repeat the same action.",
+      + "follow its nextActions (an interrupted applying run offers reconcile_relocate_apply). Do not repeat the same action.",
   };
 }
 
