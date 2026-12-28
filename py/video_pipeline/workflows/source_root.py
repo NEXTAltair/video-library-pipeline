@@ -29,7 +29,7 @@ from .models import (
     WorkflowPhase,
     WorkflowResult,
 )
-from . import chunked_apply
+from . import chunked_apply, expired_plan
 from .store import WorkflowStore, sha256_file
 from video_pipeline.platform.writer_lock import serialized_workflow
 from video_pipeline.application.reviewed_metadata import apply_reviewed_metadata
@@ -49,6 +49,7 @@ CALL_REJECTION_CODES = frozenset({
     "source_root_apply_plan_not_available",
     "source_root_apply_plan_not_current",
     "source_root_empty_plan_not_empty",
+    "source_root_plan_not_expired",
 })
 
 
@@ -161,8 +162,10 @@ class SourceRootWorkflowService:
         python_runner: PythonRunner = run_py_uv,
         powershell_runner: PowerShellRunner | None = None,
         py_root: Path | None = None,
+        entry_reader: expired_plan.EntryReader | None = None,
     ) -> None:
         self.python_runner = python_runner
+        self.entry_reader = entry_reader
         self.powershell_runner = powershell_runner
         self.py_root = py_root or Path(__file__).resolve().parents[2]
 
@@ -212,6 +215,8 @@ class SourceRootWorkflowService:
             return self._resume_reviewed_metadata(config)
         if action == "complete_empty_source_root_plan":
             return self._complete_empty_plan(config)
+        if action == expired_plan.RESUME_ACTION:
+            return self._complete_expired_plan(config)
         if action != "apply_source_root_move_plan":
             store = WorkflowStore(local_path_from_any(config.windows_ops_root))
             diagnostic = Diagnostic(
@@ -281,6 +286,43 @@ class SourceRootWorkflowService:
                 details={"exceptionType": type(exc).__name__, "artifactId": config.artifact_id},
             )
             return self._block_apply(store, config.run_id, "source_root_empty_plan_failed", diagnostic)
+
+    def _complete_expired_plan(self, config: SourceRootApplyConfig) -> WorkflowResult:
+        """Close a plan whose sources are all gone. Checks again now; never touches files or the DB."""
+        store = WorkflowStore(local_path_from_any(config.windows_ops_root))
+        try:
+            plan_artifact = self._validate_apply_plan(store, config.run_id, config.artifact_id)
+            run = store.read_run(config.run_id)
+            details = expired_plan.find_expired([run], self.entry_reader).get(config.run_id)
+            if details is None:
+                raise SourceRootApplyRejected(Diagnostic(
+                    code="source_root_plan_not_expired",
+                    severity=DiagnosticSeverity.ERROR,
+                    message="sourceRoot plan still has a source, or its files could not be checked",
+                    details={"runId": config.run_id, "artifactId": plan_artifact.id},
+                ))
+        except SourceRootApplyRejected as exc:
+            return self._block_apply(store, config.run_id, "source_root_expired_plan_rejected", exc.diagnostic)
+        run.diagnostics.append(Diagnostic(
+            code="source_root_plan_expired",
+            severity=DiagnosticSeverity.WARNING,
+            message="every planned source is gone; closed without moving files",
+            details=details,
+        ))
+        store.write_run(run)
+        store.transition_run(config.run_id, WorkflowPhase.COMPLETE)
+        final_run = store.read_run(config.run_id)
+        return WorkflowResult(
+            ok=True,
+            run_id=config.run_id,
+            flow=WorkflowFlow.SOURCE_ROOT,
+            phase=WorkflowPhase.COMPLETE,
+            outcome="source_root_plan_expired",
+            artifacts=[final_run.artifacts[aid] for aid in final_run.artifact_ids],
+            gates=[final_run.review_gates[gid] for gid in final_run.review_gate_ids],
+            next_actions=[],
+            diagnostics=final_run.diagnostics,
+        )
 
     def _resume_reviewed_metadata(self, config: SourceRootApplyConfig) -> WorkflowResult:
         store = WorkflowStore(local_path_from_any(config.windows_ops_root))

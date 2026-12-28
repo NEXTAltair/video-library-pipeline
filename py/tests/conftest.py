@@ -8,6 +8,17 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
+@pytest.fixture(autouse=True)
+def _no_real_windows_expiry_probe(monkeypatch):
+    """status must not ask the real Windows drives about made-up test paths."""
+    from video_pipeline.workflows import expired_plan
+
+    def unavailable():
+        raise RuntimeError("Windows probe is disabled in tests")
+
+    monkeypatch.setattr(expired_plan, "windows_entry_reader", unavailable)
+
+
 @pytest.fixture
 def make_db():
     """Factory fixture that creates an in-memory SQLite DB with path_metadata and programs tables.
