@@ -108,10 +108,13 @@ def upsert_records(con, records, *, source="agent_accepted", franchise_rules="",
                 raise ValueError("unreviewed source cannot assert human confirmation")
         genre_only = bool(strict and accepted_review_context
                           and accepted_review_context.get('genre_only')
-                          and set((reviewed_fields or {}).get(str(path_id), ())) == {'genre', 'review_note'})
+                          and set((reviewed_fields or {}).get(str(path_id), ())) in ({'genre'}, {'genre', 'review_note'}))
         if genre_only:
             # Use current database identity, not an extraction snapshot, for genre-only edits.
-            note = '; '.join(filter(None, [str(existing.get('review_note') or ''), str(rec.get('review_note') or '')]))
+            explicit = set((reviewed_fields or {}).get(str(path_id), ()))
+            note = str(existing.get('review_note') or '')
+            if 'review_note' in explicit:
+                note = '; '.join(filter(None, [note, str(rec.get('review_note') or '')]))
             rec = dict(existing or rec, genre=rec.get('genre'), review_note=note)
             rec.pop('source_history', None)
         if not genre_only and source == "agent_accepted" and prior and (prior["human_reviewed"] or prior["source"] == "human_reviewed"):

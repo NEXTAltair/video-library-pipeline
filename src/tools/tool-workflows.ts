@@ -2,6 +2,7 @@ import { parseJsonObject, resolvePythonScript, runCmdAsync, toToolResult } from 
 import type { AnyObj, GetCfgFn, PluginApi } from "./types";
 import { translateWorkflowResult, type WorkflowResultPayload } from "../workflows/workflow-result-translator";
 import { ensureWindowsScripts } from "../platform/windows-scripts-bootstrap";
+import { registerTranscriptTools, runPyJson, transcribeJobStatusArgs } from "./tool-transcripts";
 
 function stringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -227,10 +228,15 @@ function registerStatus(api: PluginApi, getCfg: GetCfgFn) {
         limit: { type: "integer", minimum: 1, maximum: 100 },
         includeArtifacts: { type: "boolean", default: false },
         idleDays: { type: "integer", minimum: 1, maximum: 3650, description: "Also list active runs not updated for this many days (read-only)." },
+        transcribeJobId: { type: "string", description: "Progress of a video_pipeline_transcribe job (plan_id)." },
       },
     },
     async execute(_id: string, params: AnyObj) {
       const cfg = getCfg(api);
+      if (typeof params.transcribeJobId === "string" && params.transcribeJobId.trim()) {
+        return toToolResult(await runPyJson("video_pipeline_status", "transcripts_cli.py",
+          transcribeJobStatusArgs(cfg, params.transcribeJobId.trim())));
+      }
       const args = ["--windows-ops-root", cfg.windowsOpsRoot];
       if (typeof params.runId === "string" && params.runId.trim()) args.push("--run-id", params.runId.trim());
       const limit = finiteInteger(params.limit);
@@ -278,4 +284,5 @@ export function registerWorkflowTools(api: PluginApi, getCfg: GetCfgFn) {
   registerResume(api, getCfg);
   registerStatus(api, getCfg);
   registerInspectArtifact(api, getCfg);
+  registerTranscriptTools(api, getCfg);
 }

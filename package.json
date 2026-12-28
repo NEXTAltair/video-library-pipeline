@@ -1,9 +1,11 @@
 {
   "name": "@nextaltair/video-library-pipeline",
-  "version": "0.5.0",
+  "version": "0.6.3",
   "type": "module",
   "files": [
     "assets",
+    "!**/__pycache__",
+    "!**/*.pyc",
     "dist",
     "openclaw.plugin.json",
     "py/*.py",

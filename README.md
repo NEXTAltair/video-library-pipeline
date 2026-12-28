@@ -154,8 +154,9 @@ checkout 直下の `.venv` は追跡済みの通常ファイルで、素の `uv 
 UV_PROJECT_ENVIRONMENT="$HOME/.openclaw/plugin-runtime/video-library-pipeline/.venv" uv sync --locked
 ```
 
-## v0.5.0: 実行の安全性
+## v0.5.0: 実行の安全性と録画の文字起こし
 
+- 録画バッチ配置ツール `video_pipeline_deploy_encoder`(EDCBの設定を読んで autoencode 一式を配置・戻し)。エンコード時に TS から放送字幕を取り出し、Haas で文字起こしして mp4 の隣に `.transcript.json` / `.ja.srt` / `.stt.srt` を置く。既存録画は `video_pipeline_transcribe` で指定分だけ後から、全文検索は `video_pipeline_transcript_search`。
 - `resumeAction` を返却 params に含め、省略を暗黙の apply にしない。呼び出しの誤りで run を `blocked` にしない。
 - relocate の apply は分割実行。打ち切られても `status` の `applyProgress` で確認し、`reconcile_relocate_apply` で回収できる([ADR-0013](docs/adr/0013-chunked-recoverable-relocate-apply.md))。一部失敗は run を `complete` として失敗分の再計画を案内する。
 - [変更履歴](docs/releases/v0.5.0.md)
@@ -188,7 +189,7 @@ openclaw video-pipeline-organize --apply --scheduled
 GitHub Releasesの配布tarballをダウンロードしてインストールする。
 
 ```sh
-openclaw plugins install npm-pack:./nextaltair-video-library-pipeline-0.5.0.tgz
+openclaw plugins install npm-pack:./nextaltair-video-library-pipeline-0.6.3.tgz
 ```
 
 監査用のデータ修復は`openclaw video-pipeline-repair-history --help`を参照。既定でコピーDBを使い、`--apply`時は直前バックアップを作る。日次処理で過去データの修復や重複削除を勝手に実行しない。
@@ -355,3 +356,22 @@ program_genre_overrides:
 編集後の YAML の digest を指定し、既存の `apply_placed_metadata` /
 `apply_reviewed_metadata` で受理します。元の番組名・放送日・話数・人の確認履歴は保持し、
 現在の DB の identity を基準に更新します。既存のバックアップ・run 所有権・再実行ガードも適用されます。
+
+### Episode-specific genre routing
+
+`drive_routes.yaml` accepts optional `genre_overrides`: an ordered list of
+`program_title`, `pattern`, and `genre`. The normalized program title must
+match exactly; `pattern` is a literal substring of the source filename or
+subtitle, and `genre` must name a configured route. The first match wins and
+has priority over resolved metadata and EPG categories. For example:
+
+```yaml
+genre_overrides:
+  - program_title: 番組名
+    pattern: スペシャル
+    genre: documentary
+```
+
+Rules affect placement and are also applied to genre during metadata review. Use
+the same routes file for metadata review and `prepare_program_genre_review.py
+--drive-routes` so the program-wide genre decision excludes matching episodes.

@@ -11,6 +11,7 @@ import subprocess
 
 from video_pipeline.platform.pathscan_common import wsl_to_windows_path
 from video_pipeline.platform.windows_pwsh_bridge import find_pwsh7_executable
+from video_pipeline.platform.windows_exec import run_windows
 
 # Read the bytes, not PowerShell-decoded text. The normal parser owns EDCB
 # encoding, including the optional UTF-8 BOM. File.Exists would collapse
@@ -60,7 +61,7 @@ def read_windows_program_info(paths: list[Path]) -> list[bytes | None]:
     request = [wsl_to_windows_path(str(path)) for path in paths]
     # Keep literal paths off the command line: a batch can exceed its length limit.
     encoded = base64.b64encode(_READ_PROGRAM_INFO.encode("utf-16le")).decode("ascii")
-    result = subprocess.run(
+    result = run_windows(
         [_pwsh(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         input=json.dumps(request, ensure_ascii=False),
         capture_output=True,

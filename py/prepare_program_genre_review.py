@@ -14,6 +14,7 @@ from video_pipeline.domain.program_genre_policy import prepare_program_genre_rev
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', required=True)
+    parser.add_argument('--drive-routes', help='Drive routes YAML with episode overrides')
     parser.add_argument('--policy', help='JSON policy with evidence-backed aliases/rules/classifications')
     parser.add_argument('--review-template', help='Exact current run-owned YAML; preserves source/cohort/hints in draft copy')
     parser.add_argument('--report', required=True)
@@ -26,7 +27,9 @@ def main():
     except json.JSONDecodeError:
         rows = [json.loads(line) for line in text.splitlines() if line.strip()]
     policy = json.loads(Path(args.policy).read_text()) if args.policy else {}
-    report = prepare_program_genre_review(rows, policy)
+    from video_pipeline.domain.path_placement_rules import load_drive_routes
+    routes = load_drive_routes(args.drive_routes) if args.drive_routes else None
+    report = prepare_program_genre_review(rows, policy, routes)
     # Never overwrite an immutable extraction artifact or input/policy file.
     body = {'hints': [], 'row_overrides': report['row_overrides']}
     if args.review_template:
@@ -50,7 +53,7 @@ def main():
             if previous_note:
                 edits[pid]['review_note'] = previous_note + '; ' + fields['review_note']
         body['row_overrides'] = edits
-    inputs = {Path(p).resolve() for p in (args.input, args.policy, args.review_template) if p}
+    inputs = {Path(p).resolve() for p in (args.input, args.policy, args.review_template, args.drive_routes) if p}
     outputs = [Path(args.report), Path(args.review_yaml)]
     if any(p.resolve() in inputs for p in outputs) or outputs[0].resolve() == outputs[1].resolve():
         parser.error('outputs must be distinct from inputs and each other')

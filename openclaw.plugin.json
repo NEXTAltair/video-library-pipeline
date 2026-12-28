@@ -2,7 +2,7 @@
   "id": "video-library-pipeline",
   "name": "Video Library Pipeline",
   "description": "Config-driven video library pipeline for inventory, metadata extraction, move planning, apply, audit logging, and metadata review of already-placed files (prepare_placed_metadata / apply_placed_metadata).",
-  "version": "0.5.0",
+  "version": "0.6.3",
   "requires": {
     "plugins": ["czkawka-cli"]
   },
@@ -11,7 +11,10 @@
       "video_pipeline_start",
       "video_pipeline_resume",
       "video_pipeline_status",
-      "video_pipeline_inspect_artifact"
+      "video_pipeline_inspect_artifact",
+      "video_pipeline_deploy_encoder",
+      "video_pipeline_transcribe",
+      "video_pipeline_transcript_search"
     ]
   },
   "skills": [
@@ -31,7 +34,8 @@
       "windowsOpsRoot": { "type": "string", "minLength": 1 },
       "defaultMaxFilesPerRun": { "type": "integer", "minimum": 1, "maximum": 5000 },
       "tsRoot": { "type": "string", "minLength": 1 },
-      "driveRoutesPath": { "type": "string", "minLength": 1 }
+      "driveRoutesPath": { "type": "string", "minLength": 1 },
+      "edcbRoot": { "type": "string", "minLength": 1 }
     }
   },
   "uiHints": {

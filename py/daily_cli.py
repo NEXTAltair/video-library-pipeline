@@ -17,6 +17,8 @@ from video_pipeline.platform.writer_lock import WriterBusy, workflow_writer
 
 # Scheduled runs wait for a long relocate/dedup to finish, then yield to the next schedule.
 SCHEDULED_LOCK_WAIT_SECONDS = 1800.0
+# Preview copies the live catalog across the recording drive, which can take minutes.
+PREVIEW_SNAPSHOT_TIMEOUT_SECONDS = 300
 from video_pipeline.platform.sqlite_snapshot import online_snapshot
 from video_pipeline.workflows.source_root import (
     SourceRootWorkflowService, SourceRootDryRunConfig, SourceRootApplyConfig,
@@ -60,6 +62,17 @@ def recover_receipts(ops_root, db):
         write_json(marker,{"recovered":True,"dbUpdate":result,"moveStats":stats})
         recovered.append(info["runId"])
     return recovered
+
+
+def ingest_transcripts(db, roots):
+    """Index <video>.transcript.json written by autoencode. Never blocks the daily run."""
+    try:
+        import sqlite3
+        from video_pipeline.application.transcripts import ingest_roots
+        with sqlite3.connect(str(db), timeout=30) as con:
+            return ingest_roots(con, roots)
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def evaluate_plan(run):
@@ -115,7 +128,7 @@ def _execute(args, *, preview_workspace=None):
             import shutil
             shutil.copytree(ops / "scripts",workflow_ops / "scripts")
             preview_db = preview_workspace / "cache" / "mediaops.sqlite"
-            online_snapshot(db, preview_db)
+            online_snapshot(db, preview_db, timeout=PREVIEW_SNAPSHOT_TIMEOUT_SECONDS)
             db = preview_db
         epg = parse_last_json_object_line(run_python(PY_ROOT / "ingest_program_txt.py", ["--db",str(db),"--ts-root",args.ts_root,"--apply"]))
         if epg.get("ok") is not True or epg.get("parseFailed",0):
@@ -124,6 +137,7 @@ def _execute(args, *, preview_workspace=None):
         result = service.dry_run(SourceRootDryRunConfig(
             windows_ops_root=str(workflow_ops),source_root=args.source_root,dest_root=args.dest_root,
             db=str(db),drive_routes=args.drive_routes,max_files_per_run=args.limit,auto_apply=args.apply))
+        transcripts = ingest_transcripts(db, [args.source_root])
         store = WorkflowStore(workflow_ops)
         run = store.read_run(result.run_id)
         summary, blockers = evaluate_plan(run)
@@ -132,7 +146,7 @@ def _execute(args, *, preview_workspace=None):
         conflicts = sum(summary.get("preflight_counts",{}).get(key,0) for key in ("destination_exists","held_legacy_collision"))
         if args.apply and run.phase == "plan_ready":
             result = service.apply(SourceRootApplyConfig(windows_ops_root=str(ops),run_id=run.run_id,db=str(db)))
-        payload = {"ok":result.ok,"runId":run.run_id,"phase":str(result.to_dict()["phase"]),"preview":not args.apply,"planned":summary.get("planned",0),"conflicts":conflicts,"deferred":sum(summary.get("preflight_counts",{}).get(key,0) for key in ("source_changed","source_missing")),"recoveredRuns":recovered,"workflow":result.to_dict()}
+        payload = {"ok":result.ok,"runId":run.run_id,"phase":str(result.to_dict()["phase"]),"preview":not args.apply,"planned":summary.get("planned",0),"conflicts":conflicts,"deferred":sum(summary.get("preflight_counts",{}).get(key,0) for key in ("source_changed","source_missing")),"recoveredRuns":recovered,"transcripts":transcripts,"workflow":result.to_dict()}
         write_json(workflow_ops / "daily_result.json",payload)
         return payload, 0 if result.ok else 1
 

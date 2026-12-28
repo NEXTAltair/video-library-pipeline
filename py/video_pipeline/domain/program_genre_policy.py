@@ -55,7 +55,7 @@ def _maps(policy):
     return aliases, canonical_names, keyed_entries('explicit_rules'), keyed_entries('official_classifications')
 
 
-def prepare_program_genre_review(rows, policy=None):
+def prepare_program_genre_review(rows, policy=None, routes=None):
     """Return review-only overrides, decisions and blocked row IDs.
 
     Input is the complete metadata cohort (not only minority rows). A row may
@@ -74,6 +74,8 @@ def prepare_program_genre_review(rows, policy=None):
         if not path_id or path_id in seen or not title:
             raise ValueError('cohort requires unique path_id and nonempty program_title')
         seen.add(path_id)
+        if routes and routes.match_genre_override(row):
+            continue
         canonical = aliases.get(alias_key(title), title)
         key = alias_key(canonical)
         names.setdefault(key, canonical)
@@ -152,7 +154,7 @@ def prepare_program_genre_review(rows, policy=None):
             'routing_changes': 0, 'physical_moves': 0, 'db_writes': 0}
 
 
-def validate_program_genre_consistency(rows):
+def validate_program_genre_consistency(rows, routes=None):
     """Reject newly accepted split genres across the entire multi-batch cohort.
 
     Historical/replayed commits are checked by their original receipt instead;
@@ -164,6 +166,9 @@ def validate_program_genre_consistency(rows):
         title = str(row.get('program_title') or '').strip()
         key = alias_key(title)
         names.setdefault(key, title)
+        override = routes.match_genre_override(row) if routes else None
+        if override:
+            continue
         genre = genre_key(resolve_genre(row))
         if key and genre:
             groups[key].add(genre)

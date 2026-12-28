@@ -5,6 +5,8 @@ import json
 import subprocess
 from typing import Any
 
+from video_pipeline.platform.windows_exec import run_windows
+
 WIN_PWSH_CANDIDATES = [
     "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
     "pwsh.exe",
@@ -38,7 +40,7 @@ def _normalize_arg_for_pwsh(arg: str) -> str:
 def find_pwsh7_executable() -> str:
     for exe in WIN_PWSH_CANDIDATES:
         try:
-            cp = subprocess.run(
+            cp = run_windows(
                 [exe, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -59,7 +61,7 @@ def run_pwsh_file(file_win_or_wsl: str, args: list[str], *, normalize_args: bool
     exe = find_pwsh7_executable()
     cmd = [exe, "-NoProfile", "-File", file_path, *norm_args]
     try:
-        cp = subprocess.run(
+        cp = run_windows(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

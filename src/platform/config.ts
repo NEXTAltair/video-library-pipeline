@@ -13,6 +13,7 @@ export type VideoPipelinePluginConfig = {
   defaultMaxFilesPerRun?: number;
   tsRoot?: string;
   driveRoutesPath?: string;
+  edcbRoot?: string;
 };
 
 export type VideoPipelineResolvedConfig = {
@@ -23,6 +24,7 @@ export type VideoPipelineResolvedConfig = {
   defaultMaxFilesPerRun: number;
   tsRoot: string;
   driveRoutesPath: string;
+  edcbRoot: string;
 };
 
 // 入力が不正・未指定のときに使う既定値。
@@ -108,5 +110,6 @@ export function resolveConfig(raw: VideoPipelinePluginConfig | null | undefined)
     defaultMaxFilesPerRun: asLimit(cfg.defaultMaxFilesPerRun),
     tsRoot: tsRoot ? path.resolve(tsRoot) : "",
     driveRoutesPath: routesPath,
+    edcbRoot: typeof cfg.edcbRoot === "string" && cfg.edcbRoot.trim() ? cfg.edcbRoot.trim() : "C:\\TVRec\\EDCB",
   };
 }

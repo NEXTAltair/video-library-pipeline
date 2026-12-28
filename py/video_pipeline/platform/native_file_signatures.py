@@ -9,6 +9,7 @@ import uuid
 
 from video_pipeline.platform.pathscan_common import wsl_to_windows_path
 from video_pipeline.platform.windows_pwsh_bridge import find_pwsh7_executable
+from video_pipeline.platform.windows_exec import run_windows
 
 
 def native_path_key(path):
@@ -51,7 +52,7 @@ foreach($p in $paths){
 @{entries=@($out)}|ConvertTo-Json -Compress -Depth 8
 """.replace('INPUT_PATH',literal)
     command=base64.b64encode(script.encode('utf-16le')).decode('ascii')
-    cp=subprocess.run([find_pwsh7_executable(),'-NoProfile','-EncodedCommand',command],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120)
+    cp=run_windows([find_pwsh7_executable(),'-NoProfile','-EncodedCommand',command],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120)
     if cp.returncode:
         raise ValueError('native signature scan failed: '+cp.stderr[:500])
     payload=json.loads(cp.stdout)
