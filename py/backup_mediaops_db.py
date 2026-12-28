@@ -178,6 +178,13 @@ def _run_references(ops_root: str) -> dict[str, list[str]]:
         try:
             text = manifest.read_text(encoding="utf-8")
             phase = json.loads(text)["phase"]
+        except FileNotFoundError as e:
+            # 正規の計画を直接適用した記録にはrun.jsonが無い。DB反映か中断整理の
+            # 完了記録があれば終わった作業とみなし、無ければ従来どおり中止する。
+            apply_dir = run_dir / "apply"
+            if (apply_dir / "db_committed.json").is_file() or (apply_dir / "interruption_settled.json").is_file():
+                continue
+            raise RetentionError(f"run manifest is missing and no completion record: {run_dir}: {e}") from e
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise RetentionError(f"run manifest is not readable: {manifest}: {e}") from e
         if phase == "complete":

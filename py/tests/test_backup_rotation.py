@@ -107,3 +107,16 @@ def test_cli_preview_is_read_only_and_rotate_reports_failure(ops):
     code, out = cli("--action", "rotate", "--ops-root", str(ops))
     assert code == 0 and out["deleted_count"] == 2 and out["remaining"]["recent"]["count"] == 1
     assert classify_backups(db(ops), str(ops), 1)[0]["class"] == "recent"
+
+
+@pytest.mark.parametrize("marker", ["db_committed.json", "interruption_settled.json"])
+def test_direct_apply_without_manifest_needs_a_completion_record(ops, marker):
+    old = backup(ops, 1)
+    apply_dir = ops / "runs" / "direct_apply" / "apply"
+    apply_dir.mkdir(parents=True)
+    (apply_dir / "apply_intent.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(RetentionError):
+        rotate_backups(db(ops), keep=0, ops_root=str(ops))
+    assert old.exists()
+    (apply_dir / marker).write_text("{}", encoding="utf-8")
+    assert rotate_backups(db(ops), keep=0, ops_root=str(ops)) == (1, [str(old)])
