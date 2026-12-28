@@ -668,11 +668,15 @@ class RelocateWorkflowService:
                     details={"backupPath": backup_path_raw},
                 ))
             try:
-                self.python_runner(
+                rotate_raw = self.python_runner(
                     self.py_root / "backup_mediaops_db.py",
-                    ["--db", db_path, "--action", "rotate", "--keep", "10"],
+                    ["--db", db_path, "--action", "rotate", "--keep", "10",
+                     "--ops-root", str(local_path_from_any(config.windows_ops_root))],
                     str(self.py_root),
                 )
+                rotate_summary = parse_last_json_object_line(rotate_raw)
+                if rotate_summary.get("ok") is not True:
+                    raise RuntimeError(str(rotate_summary.get("error") or rotate_raw or "DB backup rotation failed"))
             except Exception as exc:
                 self._append_diagnostic(
                     store,

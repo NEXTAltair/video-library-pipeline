@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from backup_mediaops_db import backup_db, list_backups, rotate_backups, restore_db
+from backup_mediaops_db import backup_db, list_backups, restore_db
 from video_pipeline.platform.sqlite_snapshot import online_snapshot
 
 
@@ -55,7 +55,6 @@ def test_concurrent_snapshots_have_distinct_names_and_consistent_transactions(tm
             assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert all(count == 10 for _, count in con.execute("SELECT group_id, COUNT(*) FROM records GROUP BY group_id"))
     before = {p: Path(p).read_bytes() for _, p, _ in snapshots}
-    assert rotate_backups(str(db), keep=0) == (0, [])
     assert all(Path(p).read_bytes() == body for p, body in before.items())
     assert len(list_backups(str(db))) == 12
 

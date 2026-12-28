@@ -145,6 +145,24 @@ def test_small_plan_completes_in_one_call_with_per_chunk_db_updates(tmp_path):
                                        "relocate_move_apply_log", "relocate_db_update", "relocate_move_apply_stats"]
 
 
+def test_failed_backup_rotation_is_visible_and_does_not_stop_the_apply(tmp_path):
+    env = Env(tmp_path, rows=3)
+    original, seen = env._py, []
+
+    def runner(script: Path, args: list[str], cwd=None) -> str:
+        if script.name == "backup_mediaops_db.py" and "rotate" in args:
+            seen.append(args[args.index("--ops-root") + 1])
+            return json.dumps({"ok": False, "action": "rotate", "error": "run manifest is not readable"})
+        return original(script, args, cwd)
+
+    env._py = runner
+    payload = resume(env, "apply_relocate_move_plan")
+    assert payload["phase"] == "complete"
+    assert seen == [str(env.ops)]
+    run = env.store.read_run(env.run_id)
+    assert [d.message for d in run.diagnostics if d.code == "relocate_apply_backup_rotate_failed"] == ["run manifest is not readable"]
+
+
 def test_budget_returns_progress_and_blocks_a_second_apply(tmp_path):
     env = Env(tmp_path, rows=35, budget=0)
     first = resume(env, "apply_relocate_move_plan")
