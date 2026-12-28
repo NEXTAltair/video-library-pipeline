@@ -356,7 +356,9 @@ def main() -> int:
     held_skipped = 0
     metadata_mismatch_skipped = 0
     preflight_skipped = 0
-    native_preview = bool(scope and fallback_stats.get("windowsFallbackUsed"))  # partition scopes are dry-run only
+    # A preview batches Windows observations; one PowerShell per row exceeds the call deadline.
+    # Apply keeps the per-file preflight.
+    native_preview = bool(not args.apply and fallback_stats.get("windowsFallbackUsed"))
     pending_preflight = []
     pending_rows = []
     candidate_info: dict[str, dict[str, Any]] = {}
