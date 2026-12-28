@@ -16,11 +16,11 @@ def video(n):
     return rf"B:\Unwatched\show{n}.mp4", rf"E:\Library\show{n}.mp4"
 
 
-def make_run(tmp_path, run_id="run_old", *, rows=2, flat=False):
+def make_run(tmp_path, run_id="run_old", *, rows=2, flat=False, source_root=ROOT):
     ops = tmp_path / "ops"
     store = WorkflowStore(ops)
     store.init_run(WorkflowFlow.SOURCE_ROOT, run_id=run_id,
-                   config_snapshot={"sourceRoot": ROOT, "autoApply": True, "db": str(ops / "db.sqlite")})
+                   config_snapshot={"sourceRoot": source_root, "autoApply": True, "db": str(ops / "db.sqlite")})
     plan = ops / "runs" / run_id / "plan" / "move_plan_from_inventory.jsonl"
     lines = [{"_meta": {}}]
     for n in range(rows):
@@ -97,6 +97,19 @@ def test_apply_stays_offered_without_proof_of_expiry(tmp_path, windows, reader):
     assert rejected["ok"] is False and rejected["phase"] == "plan_ready"
     assert rejected["diagnostics"][-1]["code"] == "source_root_plan_not_expired"
     assert store.manifest_path("run_old").read_bytes() == before
+
+
+@pytest.mark.parametrize("directories, expired", [(("B:\\", ROOT), True), (("B:\\",), False)])
+def test_wsl_style_source_root_is_checked_too(tmp_path, windows, directories, expired):
+    make_run(tmp_path, source_root="/mnt/b/Unwatched")
+    windows(reader_for(directories=directories))
+    assert ("planExpired" in status(tmp_path, "run_old")["run"]) is expired
+
+
+def test_unknown_source_root_is_never_expired(tmp_path, windows):
+    make_run(tmp_path, source_root="")
+    windows(reader_for())
+    assert "planExpired" not in status(tmp_path, "run_old")["run"]
 
 
 def test_run_list_probes_once_and_judges_each_run(tmp_path, windows):

@@ -13,6 +13,7 @@ import json
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable
 
+from video_pipeline.platform.pathscan_common import canonicalize_windows_path
 from video_pipeline.platform.windows_probe_batch import windows_entry_reader
 
 from .models import ArtifactStatus, NextAction, WorkflowFlow, WorkflowPhase
@@ -60,11 +61,10 @@ def find_expired(runs: Iterable[Any], reader: EntryReader | None = None) -> dict
             videos = _plan_videos(plan.path)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
             continue
-        if videos:
-            roots = {PureWindowsPath(src).anchor for src, _ in videos}
-            source_root = str(run.config_snapshot.get("sourceRoot") or "")
-            if PureWindowsPath(source_root).drive:
-                roots.add(str(PureWindowsPath(source_root)))
+        # The run may have been started with a /mnt/<drive> path; planning converts it the same way.
+        source_root = PureWindowsPath(canonicalize_windows_path(str(run.config_snapshot.get("sourceRoot") or "")))
+        if videos and source_root.drive:
+            roots = {PureWindowsPath(src).anchor for src, _ in videos} | {str(source_root)}
             candidates[run.run_id] = (plan.id, videos, roots)
     if not candidates:
         return {}
