@@ -23,7 +23,7 @@ class Killed(BaseException):
 class Env:
     """Fake Windows side: files exist as (src, dst) pairs; receipts mirror real ps1 output."""
 
-    def __init__(self, tmp_path: Path, rows: int, *, chunk_rows: int = 10, budget: float = 3600.0):
+    def __init__(self, tmp_path: Path, rows: int, *, chunk_rows: int = 10, budget: float = 3600.0, size_bytes: int | None = None):
         self.ops = tmp_path / "ops"
         (self.ops / "scripts").mkdir(parents=True)
         db = self.ops / "db" / "mediaops.sqlite"
@@ -32,7 +32,7 @@ class Env:
         self.run_id = "run_chunked"
         self.rows = [
             {"path_id": f"p{i}", "src": rf"B:\Old\f{i:04d}.mp4", "dst": rf"N:\Show\f{i:04d}.mp4",
-             "status": "planned", "precondition": {"size_bytes": 1000 + i}}
+             "status": "planned", "precondition": {"size_bytes": size_bytes if size_bytes is not None else 1000 + i}}
             for i in range(rows)
         ]
         store = WorkflowStore(self.ops)
@@ -120,10 +120,8 @@ def next_params(payload: dict) -> dict:
 
 
 def test_ten_large_files_are_split_by_bytes_not_just_row_count(tmp_path):
-    env = Env(tmp_path, rows=10, budget=0)
     # Representative 27 GB batch from issue #213: ten files, 2.7 GB each.
-    for row in env.rows:
-        row["precondition"]["size_bytes"] = 2_700_000_000
+    env = Env(tmp_path, rows=10, budget=0, size_bytes=2_700_000_000)
     chosen = bounded_chunk(env.rows, 10, DEFAULT_CHUNK_BYTES)
     assert 0 < len(chosen) < 10
     assert sum(r["precondition"]["size_bytes"] for r in chosen) <= DEFAULT_CHUNK_BYTES
@@ -410,3 +408,10 @@ def test_video_only_reconciliation_cannot_forge_bundle_success(tmp_path):
     with pytest.raises(ValueError, match="interrupted_bundle_requires_member_reconciliation"):
         env.service()._record_receipt(env.ops / "runs" / env.run_id, {"chunks": []}, row, "moved_unrecorded")
     assert not env.db_rows
+
+
+def test_bounded_chunk_tolerates_missing_or_invalid_preconditions():
+    from video_pipeline.workflows.chunked_apply import bounded_chunk
+
+    rows = [{"precondition": None}, {"precondition": "invalid"}, {}]
+    assert bounded_chunk(rows, max_rows=10, max_bytes=100) == rows

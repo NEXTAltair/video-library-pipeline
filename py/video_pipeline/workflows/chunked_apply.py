@@ -114,7 +114,8 @@ def bounded_chunk(rows: list[dict[str, Any]], max_rows: int, max_bytes: int) -> 
     for row in rows:
         if len(selected) >= max_rows:
             break
-        size = row.get("precondition", {}).get("size_bytes", 0)
+        precondition = row.get("precondition")
+        size = precondition.get("size_bytes", 0) if isinstance(precondition, dict) else 0
         try:
             size = max(0, int(size or 0))
         except (TypeError, ValueError):
