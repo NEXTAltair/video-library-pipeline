@@ -94,7 +94,8 @@ def test_transport_never_uses_truncated_crosswired_or_malformed_observations(mon
         transport.read_windows_entries([SRC], "pwsh.exe")
 
 
-def test_windows_preview_only_qualifying_candidates_are_batched(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("scoped", [True, False])
+def test_windows_preview_only_qualifying_candidates_are_batched(tmp_path, monkeypatch, capsys, scoped):
     preview = Preview(tmp_path, monkeypatch)
     first = preview.add(r"B:\Library\Show one.mp4")
     preview.add(r"B:\Library\Show held.mp4", hold=True)
@@ -111,9 +112,11 @@ def test_windows_preview_only_qualifying_candidates_are_batched(tmp_path, monkey
         yield None, "destination_exists"
     monkeypatch.setattr(relocate, "inspect_windows_moves", batch)
     selected = [f.win_path for f in preview.files]
-    excluded = preview.add(r"B:\Library\Show partition held.mp4").win_path
-    scope = scope_file(tmp_path, selected, [excluded])
-    summary, rows, _ = preview.run(monkeypatch, capsys, "--metadata-scope-file", scope)
+    extra = []
+    if scoped:
+        excluded = preview.add(r"B:\Library\Show partition held.mp4").win_path
+        extra = ["--metadata-scope-file", scope_file(tmp_path, selected, [excluded])]
+    summary, rows, _ = preview.run(monkeypatch, capsys, *extra)
     assert [r["reason"] for r in rows] == ["recompute_destination", "recording_hold", "destination_exists", "already_correct"]
     assert summary["plannedMoves"] == summary["preflightSkipped"] == 1
 
