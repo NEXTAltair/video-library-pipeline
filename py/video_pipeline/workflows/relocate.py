@@ -47,7 +47,7 @@ from . import accepted_replan, apply_worker, chunked_apply, relocate_metadata_sc
 from .store import WorkflowStore, sha256_file
 from video_pipeline.platform.writer_lock import WriterBusy, serialized_workflow
 from video_pipeline.platform.sqlite_snapshot import check_integrity
-from video_pipeline.application.reviewed_metadata import PLACED_REVIEW_GATE_TYPE, apply_reviewed_metadata
+from video_pipeline.application.reviewed_metadata import PLACED_REVIEW_GATE_TYPE, apply_reviewed_metadata, record_held_rows
 
 PythonRunner = Callable[[Path, list[str], str | None], str]
 PowerShellRunner = Callable[[str, list[str]], dict[str, Any]]
@@ -2509,6 +2509,7 @@ class RelocateWorkflowService:
                     relocate_metadata_scope.check_output(scope, relocate_metadata_scope.owned_rows(queue, run_dir),
                                                         queue=True)
             metadata_summary = apply_reviewed_metadata(store, config)
+            record_held_rows(store, config.run_id, metadata_summary)
             for gate in open_metadata_gates:
                 store.update_review_gate(
                     run_id,

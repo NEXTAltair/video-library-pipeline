@@ -32,7 +32,7 @@ from .models import (
 from . import chunked_apply, expired_plan
 from .store import WorkflowStore, sha256_file
 from video_pipeline.platform.writer_lock import serialized_workflow
-from video_pipeline.application.reviewed_metadata import apply_reviewed_metadata
+from video_pipeline.application.reviewed_metadata import apply_reviewed_metadata, record_held_rows
 
 PythonRunner = Callable[[Path, list[str], str | None], str]
 PowerShellRunner = Callable[[str, list[str]], dict[str, Any]]
@@ -360,6 +360,7 @@ class SourceRootWorkflowService:
                 ))
 
             metadata_summary = apply_reviewed_metadata(store, config)
+            record_held_rows(store, config.run_id, metadata_summary)
             store.update_review_gate(
                 config.run_id,
                 gate.id,

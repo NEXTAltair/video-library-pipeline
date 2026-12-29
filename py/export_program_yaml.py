@@ -173,10 +173,14 @@ def build_review_diagnostics(
             append_unique(columns, "program_title")
             append_unique(reasons, "missing_program_title")
             severity = "required"
+        # A destination decided without a date leaves an unknown date acceptable (#220).
+        placement = placements[index] if placements else None
+        air_date_optional = bool(not air_date and placement and placement.get("destination"))
         if not air_date:
             append_unique(columns, "air_date")
             append_unique(reasons, "missing_air_date")
-            severity = "required"
+            if not air_date_optional:
+                severity = "required"
         elif not is_iso_date(air_date):
             append_unique(columns, "air_date")
             append_unique(reasons, "invalid_air_date")
@@ -205,7 +209,8 @@ def build_review_diagnostics(
 
         rows_needing_review += 1
         if any(
-            (reason.startswith("missing_") and reason != "missing_genre") or reason == "invalid_air_date"
+            (reason.startswith("missing_") and reason != "missing_genre"
+             and not (reason == "missing_air_date" and air_date_optional)) or reason == "invalid_air_date"
             for reason in reasons
         ):
             required_field_missing_rows += 1

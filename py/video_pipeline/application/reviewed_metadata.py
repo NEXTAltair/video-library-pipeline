@@ -65,8 +65,9 @@ def _review_overrides(rows, overrides):
             value = edited['air_date']
             if type(value) is date:
                 value = value.isoformat()
-            if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
-                raise ValueError('reviewed air_date must be an ISO calendar date')
+            # null records "unknown" instead of forcing a guessed date (#220).
+            if value is not None and (not isinstance(value, str) or date.fromisoformat(value).isoformat() != value):
+                raise ValueError('reviewed air_date must be an ISO calendar date or null')
             edited['air_date'] = value
         if 'series_order' in edited and edited['series_order'] is not None and not (
                 type(edited['series_order']) is int and edited['series_order'] >= 0):
@@ -109,7 +110,27 @@ def expand_program_genres(rows, decisions, routes=None):
     return edits
 
 
-def review_rows(rows, hints, row_overrides=None, *, acceptance="agent_accepted", human_confirmation=None, preserve_genre_history=False):
+def placement_needs_air_date(row, routes, dest_root):
+    """Whether this row's destination cannot be decided without a broadcast date."""
+    from path_placement_rules import build_expected_dest_path, build_routed_dest_path
+    src = str(row.get("path") or "")
+    if routes:
+        reason = build_routed_dest_path(routes, src, row)[2]
+    elif dest_root:
+        reason = build_expected_dest_path(dest_root, src, row)[1]
+    else:
+        return True
+    return reason in {"missing_air_date", "invalid_air_date"}
+
+
+def review_rows(rows, hints, row_overrides=None, *, acceptance="agent_accepted", human_confirmation=None,
+                preserve_genre_history=False, needs_air_date=None, undated=None):
+    """Accept reviewed rows.
+
+    ``needs_air_date`` decides whether an undated row can still be placed; without
+    it every row needs a date. Rows that need one are appended to ``undated`` and
+    left unaccepted, or rejected when the caller passes no list.
+    """
     provenance = acceptance_provenance(acceptance, human_confirmation)
     overrides = _review_overrides(rows, row_overrides)
     aliases = {}
@@ -148,8 +169,14 @@ def review_rows(rows, hints, row_overrides=None, *, acceptance="agent_accepted",
         ok, reason = validate_db_contract(edited)
         if not ok:
             raise ValueError(f"invalid reviewed metadata: {reason}")
-        if not edited.get("program_title") or not edited.get("air_date"):
-            raise ValueError("reviewed metadata requires title and air_date")
+        if not edited.get("program_title"):
+            raise ValueError("reviewed metadata requires title")
+        if not edited.get("air_date") and (needs_air_date is None or needs_air_date(edited)):
+            if undated is None:
+                raise ValueError("reviewed metadata requires air_date for this destination: "
+                                 f"path_id={edited.get('path_id')}")
+            undated.append(edited)
+            continue
         # An explicit, note-backed title correction need not match the old folder.
         # Keep title contamination and unresolved review-risk checks intact.
         if edited.get("needs_review") or suspicious(edited, explicit_title_review="program_title" in row_edit):
@@ -305,11 +332,21 @@ def preflight(store, config, *, gate_type="metadata_review"):
         if genre_only and (body['hints'] or row_edits):
             raise ValueError('program genre review cannot be combined with identity/row edits')
         edits = program_edits or row_edits
+        # An explicit partition already names every accepted row, and placed rows
+        # have no later planning step, so neither may silently drop a row.
+        undated = None if partitioned or gate_type == PLACED_REVIEW_GATE_TYPE else []
+        dest_root = str(run.config_snapshot.get('destRoot') or '')
         edited = review_rows(review_scope, body["hints"], edits,
+                             needs_air_date=lambda row: placement_needs_air_date(row, routes, dest_root),
+                             undated=undated,
                              preserve_genre_history=genre_only,
                              acceptance=getattr(config, 'acceptance', 'agent_accepted'),
                              human_confirmation=getattr(config, 'human_confirmation', None))
         override_ids = set()
+        for row in undated or []:
+            if row.get("path_id") in path_ids:
+                raise ValueError("metadata review batches overlap")
+            path_ids.add(row.get("path_id"))
         for row in edited:
             override = routes.match_genre_override(row) if routes else None
             if override:
@@ -321,10 +358,13 @@ def preflight(store, config, *, gate_type="metadata_review"):
             path_ids.add(row["path_id"])
         prepared.append({"artifact": artifact, "draft": draft_bytes, "digest": digest,
                          "source": source_bytes, "sourceDigest": source_digest, "rows": edited,
-                         "genreOnly": genre_only, "cohortRows": rows,
+                         "genreOnly": genre_only, "cohortRows": rows, "undated": undated or [],
                          "partitioned": partitioned, "queueIds": source.input_artifact_ids,
                          "reviewedFields": {key: list(dict.fromkeys([*edits.get(key, {}), *(['genre'] if key in override_ids else [])]))
                                             for key in set(map(str, edits)) | override_ids}})
+    if not any(item["rows"] for item in prepared) and any(item["undated"] for item in prepared):
+        raise ValueError("no row can be accepted: every row needs an air_date for its destination: path_id="
+                         + ",".join(str(row.get("path_id")) for item in prepared for row in item["undated"]))
     if any(item["partitioned"] for item in prepared):
         if not all(item["partitioned"] for item in prepared):
             raise ValueError("metadata_partition is required on every draft in this gate")
@@ -335,6 +375,23 @@ def preflight(store, config, *, gate_type="metadata_review"):
         for item in prepared:
             item["partition"] = partition
     return run, gates, db, prepared
+
+
+def record_held_rows(store, run_id, summary):
+    """Report rows left unaccepted by a partial acceptance; replay adds nothing."""
+    from video_pipeline.workflows.models import Diagnostic, DiagnosticSeverity
+    held = summary.get("heldRows")
+    if not held:
+        return
+    run = store.read_run(run_id)
+    code = "metadata_rows_held_without_air_date"
+    if any(d.code == code and d.details.get("heldRows") == held for d in run.diagnostics):
+        return
+    run.diagnostics.append(Diagnostic(
+        code=code, severity=DiagnosticSeverity.WARNING,
+        message=f"{len(held)} row(s) were not accepted: their destination needs an air_date",
+        details={"heldRows": held}))
+    store.write_run(run)
 
 
 def commit_operation_id(run_dir, gate_ids):
@@ -407,8 +464,10 @@ def apply_reviewed_metadata(store, config, *, gate_type="metadata_review"):
             # Merge/resolution can retain an existing genre absent in a draft.
             # Validate the actual prospective records before committing too.
             from db_helpers import latest_path_metadata
+            held_ids = {row["path_id"] for item in prepared for row in item["undated"]}
             validate_program_genre_consistency((
-                ({**row, **record} if (record := latest_path_metadata(con, str(row["path_id"]))[0]) else ({} if item["partitioned"] else row))
+                ({**row, **record} if (record := latest_path_metadata(con, str(row["path_id"]))[0])
+                 else ({} if item["partitioned"] or row["path_id"] in held_ids else row))
                 for item in prepared for row in item["cohortRows"]), routes)
             summary.update(ok=True, reviewAcceptance=provenance["review_acceptance"],
                            humanConfirmation=provenance["human_confirmation"],
@@ -416,6 +475,9 @@ def apply_reviewed_metadata(store, config, *, gate_type="metadata_review"):
                            acceptedDirectory=str(accepted_dir), artifactIds=[p["artifact"].id for p in prepared])
             if prepared[0]["partitioned"]:
                 summary["metadataPartition"] = prepared[0]["partition"]
+            if held_ids:
+                summary["heldRows"] = [{"pathId": row["path_id"], "path": row.get("path"), "reason": "missing_air_date"}
+                                       for item in prepared for row in item["undated"]]
             con.execute("CREATE TABLE IF NOT EXISTS workflow_metadata_commits (operation_id TEXT PRIMARY KEY, digest TEXT NOT NULL, summary_json TEXT NOT NULL)")
             con.execute("INSERT INTO workflow_metadata_commits VALUES (?,?,?)", (operation, fingerprint, json.dumps(summary)))
             con.commit()
