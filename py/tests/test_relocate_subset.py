@@ -213,3 +213,66 @@ def test_held_destination_collisions_do_not_block_safe_selection(shared_with_sel
             partition_plan(rows, ['safe'], ['h1', 'h2'])
     else:
         assert partition_plan(rows, ['safe'], ['h1', 'h2']) == [rows[2]]
+
+
+def test_subset_holds_every_unselected_row_when_held_ids_are_omitted(tmp_path):
+    from workflow_cli import build_parser, _cmd_resume
+    h, store, cfg, _ = setup(tmp_path)
+    run = store.read_run('subset')
+    parent = run.artifacts['relocate_plan']
+    rows = [dict(path_id=f'p{i}', src=rf'B:\Library\{i}.mp4', dst=rf'E:\Docs\{i}.mp4', status='planned')
+            for i in range(490)]
+    rows += [dict(path_id=f's{i}', src=rf'B:\Library\s{i}.mp4', status='skipped', reason='missing_genre')
+             for i in range(5)]
+    path = Path(parent.path)
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    parent.sha256 = sha256_file(path)
+    parent.metadata['summary']['plannedMoves'] = 490
+    store.write_run(run)
+    selected = [f'p{i}' for i in range(0, 100, 2)]
+    args = build_parser().parse_args(['resume', '--windows-ops-root', cfg.windows_ops_root,
+        '--run-id', 'subset', '--action', 'prepare_relocate_subset', '--artifact-id', 'relocate_plan',
+        '--run-revision', str(store.read_run('subset').revision),
+        '--selected-path-ids-json', json.dumps(selected)])
+    result = _cmd_resume(args)
+    assert result['ok'], result
+    action = result['nextActions'][0]
+    assert '50 selected, 445 held' in action['label']
+    child = store.read_run('subset').artifacts[action['params']['artifactId']]
+    selection = child.metadata['subsetSelection']
+    assert selection['parentSha256'] == parent.sha256
+    assert selection['heldPathIds'] == [r['path_id'] for r in rows if r['path_id'] not in selected]
+    assert len(selection['heldPathIds']) == 445
+    assert [json.loads(x)['path_id'] for x in Path(child.path).read_text().splitlines()] == selected
+    # Apply re-derives the cohort from the recorded partition and the immutable parent.
+    service = h.service()
+    assert service._validate_apply_plan(store, 'subset', child.id).id == child.id
+    path.write_text('changed')
+    assert not service.apply(RelocateApplyConfig(windows_ops_root=cfg.windows_ops_root,
+                                                run_id='subset', artifact_id=child.id)).ok
+
+
+@pytest.mark.parametrize('bad', ['everything', 'unknown', 'duplicate', 'empty', 'none', 'skipped', 'shared', 'badplanid', 'explicit_empty'])
+def test_omitted_held_ids_still_fail_closed(tmp_path, bad):
+    h, store, cfg, rows = setup(tmp_path)
+    cfg.held_path_ids = [] if bad == 'explicit_empty' else None
+    cfg.selected_path_ids = {'everything': ['held', 'a', 'b'], 'unknown': ['a', 'unknown'],
+                             'duplicate': ['a', 'a'], 'empty': [], 'none': None}.get(bad, ['a'])
+    if bad == 'skipped':
+        rows[1]['status'] = 'skipped'
+    if bad == 'shared':
+        rows[0]['members'][1]['src'] = rows[1]['members'][1]['src']
+    if bad == 'badplanid':
+        rows[0]['path_id'] = None
+    run = store.read_run('subset')
+    parent = run.artifacts['relocate_plan']
+    path = Path(parent.path)
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    parent.sha256 = sha256_file(path)
+    store.write_run(run)
+    before = store.read_run('subset')
+    cfg.run_revision = before.revision
+    result = h.service().resume(cfg, action='prepare_relocate_subset')
+    assert not result.ok, (bad, result.to_dict())
+    assert result.outcome == 'relocate_subset_rejected'
+    assert store.read_run('subset').to_dict() == before.to_dict()

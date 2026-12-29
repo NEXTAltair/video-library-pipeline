@@ -163,7 +163,10 @@ function registerResume(api: PluginApi, getCfg: GetCfgFn) {
           type: "array", items: { type: "string", minLength: 1 }, minItems: 1, uniqueItems: true,
           description: "prepare_relocate_subset: rows to keep. prepare_placed_metadata: optional already_correct path ids to review.",
         },
-        heldPathIds: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, uniqueItems: true },
+        heldPathIds: {
+          type: "array", items: { type: "string", minLength: 1 }, minItems: 1, uniqueItems: true,
+          description: "prepare_relocate_subset: omit to hold every unselected row. If given, it must list all of them exactly.",
+        },
         artifactIds: { type: "array", items: { type: "string" } },
         reviewYamlPaths: { type: "array", items: { type: "string" } },
         runRevision: { type: "integer", minimum: 0 },
