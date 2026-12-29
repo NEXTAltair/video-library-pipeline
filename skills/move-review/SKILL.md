@@ -57,6 +57,11 @@ Continuation and Authorization Contract throughout this branch.
      "resumeAction": "<resumeAction from nextActions>"
    }
    ```
+   For a relocate apply the user approved, add `"acceptance": "human_confirmed"` and
+   `"humanConfirmation": {"confirmed_by": "<who>", "evidence": "<message or instruction reference>"}`.
+   Without them the move is recorded as `agent_accepted`. The run keeps the approval and the approved plan's
+   digest in `run.json` under `artifacts.relocate_internal_move_plan.metadata.moveApproval`. An incomplete
+   confirmation is rejected as `relocate_apply_invalid_confirmation` before any move; the plan stays usable.
    A relocate apply runs in a detached worker. The call waits briefly: a small plan returns its final result,
    a larger one returns `phase: "applying"`, `outcome: "relocate_apply_running"` and a next action that points
    to `video_pipeline_status`. The worker finishes the whole plan without further calls, and each finished

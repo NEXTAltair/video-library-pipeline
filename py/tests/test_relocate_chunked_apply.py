@@ -1,6 +1,7 @@
 """Issue #138: chunked, resumable and recoverable relocate apply."""
 import json
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -143,6 +144,50 @@ def test_small_plan_completes_in_one_call_with_per_chunk_db_updates(tmp_path):
     manifest = json.loads(env.store.manifest_path(env.run_id).read_text(encoding="utf-8"))
     assert manifest["artifactIds"] == ["relocate_plan", "relocate_db_backup", "relocate_internal_move_plan",
                                        "relocate_move_apply_log", "relocate_db_update", "relocate_move_apply_stats"]
+
+
+def move_approval(env: Env) -> dict:
+    manifest = json.loads(env.store.manifest_path(env.run_id).read_text(encoding="utf-8"))
+    return manifest["artifacts"]["relocate_internal_move_plan"]["metadata"]["moveApproval"]
+
+
+def test_human_approval_of_the_move_is_kept_in_the_manifest(tmp_path):
+    env = Env(tmp_path, rows=2)
+    env.cfg = replace(env.cfg, acceptance="human_confirmed",
+                      human_confirmation={"confirmed_by": "owner", "evidence": "message 123"})
+    plan = env.store.read_run(env.run_id).artifacts["relocate_plan"]
+    assert resume(env, "apply_relocate_move_plan")["phase"] == "complete"
+    assert move_approval(env) == {"acceptance": "human_confirmed", "confirmedBy": "owner", "evidence": "message 123",
+                                  "planArtifactId": "relocate_plan", "planSha256": plan.sha256}
+
+
+def test_move_without_confirmation_is_recorded_as_agent_accepted(tmp_path):
+    env = Env(tmp_path, rows=2)
+    assert resume(env, "apply_relocate_move_plan")["phase"] == "complete"
+    approval = move_approval(env)
+    assert approval["acceptance"] == "agent_accepted"
+    assert approval["confirmedBy"] is None and approval["evidence"] is None
+
+
+@pytest.mark.parametrize("acceptance,confirmation", [
+    ("human_confirmed", None),
+    ("human_confirmed", {"evidence": "message 123"}),
+    ("human_confirmed", {"confirmed_by": " ", "evidence": "message 123"}),
+    ("human_confirmed", {"confirmed_by": "owner"}),
+    ("agent_accepted", {"confirmed_by": "owner", "evidence": "message 123"}),
+])
+def test_incomplete_confirmation_is_rejected_before_any_move(tmp_path, acceptance, confirmation):
+    env = Env(tmp_path, rows=2)
+    valid = env.cfg
+    env.cfg = replace(valid, acceptance=acceptance, human_confirmation=confirmation)
+    before = env.store.manifest_path(env.run_id).read_bytes()
+    payload = resume(env, "apply_relocate_move_plan")
+    assert not payload["ok"]
+    assert payload["diagnostics"][-1]["code"] == "relocate_apply_invalid_confirmation"
+    assert env.moved_calls == [] and env.chunk_calls == 0
+    assert env.store.manifest_path(env.run_id).read_bytes() == before
+    env.cfg = valid  # the plan itself stays applicable
+    assert resume(env, "apply_relocate_move_plan")["phase"] == "complete"
 
 
 def test_failed_backup_rotation_is_visible_and_does_not_stop_the_apply(tmp_path):
