@@ -106,10 +106,12 @@ legacy `by_syllabary` layout deliberately uses category names such as `ア`/`カ
 `prepare_relocate_subset` is returned for an unstarted, multi-row `plan_ready`
 relocate plan. It does not move files, change metadata, or release a hold.
 Inspect every original row and supply the returned runId/artifactId/runRevision
-with two explicit arrays: `selectedPathIds` (the approved move cohort) and
-`heldPathIds` (every other planned recording, including every user physical hold).
-The arrays must be disjoint, nonempty, duplicate-free, and partition all planned
-path IDs exactly. Never move a user hold into selected merely because its metadata
+with `selectedPathIds` (the approved move cohort). Omit `heldPathIds`: every
+unselected row, including every user physical hold, is then recorded as held, and
+the returned action label gives both counts to check. If you do pass `heldPathIds`,
+the two arrays must be disjoint, nonempty, duplicate-free, and partition all
+candidate path IDs exactly. Selecting every row is rejected; review the original
+plan instead. Never move a user hold into selected merely because its metadata
 review is accepted. Unknown IDs and a companion shared across rows fail closed.
 
 The action writes a new checksum-owned plan with original rows/bundles unchanged

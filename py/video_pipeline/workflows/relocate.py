@@ -224,7 +224,7 @@ def subset_plan_actions(run: Any, plan: ArtifactRef) -> list[NextAction]:
             or int((plan.metadata.get("summary") or {}).get("plannedMoves") or 0) < (2 if run.phase == "plan_ready" else 1)):
         return []
     return [NextAction(action="prepare_relocate_subset",
-        label="Supply explicit selectedPathIds and heldPathIds partition to prepare a non-applying cohort",
+        label="Supply selectedPathIds to prepare a non-applying cohort; every other row is held (heldPathIds is optional)",
         tool="video_pipeline_resume", params={"runId": run.run_id, "artifactId": plan.id,
         "runRevision": run.revision, "resumeAction": "prepare_relocate_subset"},
         requires_human_input=True)]
@@ -556,7 +556,7 @@ class RelocateWorkflowService:
 
     def _resume_subset(self, store: WorkflowStore, config: RelocateApplyConfig) -> WorkflowResult:
         """Non-applying partition of a current immutable plan; never change metadata policy."""
-        from video_pipeline.workflows.relocate_subset import partition_plan
+        from video_pipeline.workflows.relocate_subset import partition_plan, unselected_path_ids
 
         run = store.read_run(config.run_id)
         try:
@@ -572,7 +572,10 @@ class RelocateWorkflowService:
                     or not Path(parent.path).resolve().is_relative_to(run_dir)):
                 raise ValueError("subset requires current revision, owned unstarted original plan")
             rows = read_jsonl_rows(Path(parent.path))
-            chosen = partition_plan(rows, config.selected_path_ids, config.held_path_ids)
+            held = config.held_path_ids
+            if held is None:  # Omitted: hold the rest of this checksum-verified plan explicitly.
+                held = unselected_path_ids(rows, config.selected_path_ids)
+            chosen = partition_plan(rows, config.selected_path_ids, held)
             plan_id = next_artifact_id(run, "relocate_plan")
             path = run_dir / "plan" / (plan_id + ".jsonl")
             # Exclusive creation preserves original and makes interrupted preparations fail closed.
@@ -584,7 +587,7 @@ class RelocateWorkflowService:
             metadata["subsetSelection"] = {"parentArtifactId": parent.id,
                 "parentSha256": parent.sha256, "parentRevision": run.revision,
                 "selectedPathIds": list(config.selected_path_ids),
-                "heldPathIds": list(config.held_path_ids),
+                "heldPathIds": list(held),
                 "originalSummary": parent.metadata.get("summary"),
                 "metadataPolicyUnchanged": True}
             artifact = store.register_artifact(config.run_id, artifact_type="relocate_plan",
@@ -593,7 +596,7 @@ class RelocateWorkflowService:
             self._advance_to_phase(store, config.run_id, WorkflowPhase.PLAN_READY)
             return self._result(ok=True, store=store, run_id=config.run_id,
                 phase=WorkflowPhase.PLAN_READY, outcome="relocate_subset_prepared",
-                next_actions=[NextAction(action="review_plan", label="Review selected relocate cohort",
+                next_actions=[NextAction(action="review_plan", label=f"Review selected relocate cohort ({len(chosen)} selected, {len(held)} held)",
                     tool="video_pipeline_resume", params={"runId": config.run_id,
                     "artifactId": artifact.id, "resumeAction": "apply_relocate_move_plan"},
                     requires_human_input=True)])

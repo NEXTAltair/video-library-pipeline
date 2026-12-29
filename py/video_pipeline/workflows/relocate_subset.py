@@ -2,6 +2,19 @@
 from typing import Any
 
 
+def unselected_path_ids(rows: list[dict[str, Any]], selected: Any) -> list[str]:
+    """Every candidate path ID the caller did not select, in plan order, to be recorded as held.
+
+    Malformed selections and plan IDs are left for partition_plan to reject.
+    """
+    chosen = {v for v in selected if isinstance(v, str)} if isinstance(selected, list) else set()
+    held = [r["path_id"] for r in rows if "_meta" not in r
+            and isinstance(r.get("path_id"), str) and r["path_id"] not in chosen]
+    if not held:
+        raise ValueError("selection leaves nothing to hold; review the original plan instead")
+    return list(dict.fromkeys(held))
+
+
 def partition_plan(rows: list[dict[str, Any]], selected: Any, held: Any) -> list[dict[str, Any]]:
     def ids(value: Any) -> set[str]:
         if (not isinstance(value, list) or not value
