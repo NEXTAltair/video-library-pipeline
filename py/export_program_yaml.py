@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -95,7 +96,60 @@ def read_jsonl_rows(source_jsonl_path: str) -> list[dict[str, Any]]:
     return rows
 
 
-def build_review_diagnostics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def build_placement_previews(
+    rows: list[dict[str, Any]],
+    *,
+    drive_routes: str = "",
+    dest_root: str = "",
+) -> list[dict[str, Any] | None]:
+    """Planned destination per row, or None when no destination config was given.
+
+    Display only: a preview problem is reported on the row and never blocks export.
+    """
+    if not drive_routes and not dest_root:
+        return [None] * len(rows)
+    from path_placement_rules import build_expected_dest_path, build_routed_dest_path, load_drive_routes
+
+    routes = None
+    if drive_routes:
+        try:
+            routes = load_drive_routes(drive_routes)
+        except Exception as exc:
+            error = f"drive_routes_unreadable: {exc}"
+            return [{"genre_route": None, "destination": None, "basis": None, "error": error} for _ in rows]
+
+    ungrouped = copy.copy(routes)
+    if ungrouped is not None:
+        ungrouped.movie_grouping = None
+    previews: list[dict[str, Any] | None] = []
+    for row in rows:
+        src = as_str(row.get("path"))
+        genre_route: str | None = None
+        destination: str | None = None
+        basis: str | None = None
+        try:
+            if routes is None:
+                destination, error = build_expected_dest_path(dest_root, src, row)
+                basis = "dest_root"
+            else:
+                destination, genre_route, error = build_routed_dest_path(routes, src, row)
+                basis = routes.resolve(row)[1]
+                if basis != "genre_override" and routes.resolve_work(as_str(row.get("program_title"))):
+                    basis = "work_route"
+                elif destination != build_routed_dest_path(ungrouped, src, row)[0]:
+                    basis = "movie_grouping"
+                elif basis == "no_match":
+                    basis = "no_match:default_dest"
+        except Exception as exc:
+            error = f"preview_failed: {exc}"
+        previews.append({"genre_route": genre_route, "destination": destination, "basis": basis, "error": error})
+    return previews
+
+
+def build_review_diagnostics(
+    rows: list[dict[str, Any]],
+    placements: list[dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
     field_counts: dict[str, int] = {}
     reason_counts: dict[str, int] = {}
     candidates: list[dict[str, Any]] = []
@@ -105,7 +159,7 @@ def build_review_diagnostics(rows: list[dict[str, Any]]) -> dict[str, Any]:
     needs_review_flag_rows = 0
     suspicious_program_title_rows = 0
 
-    for row in rows:
+    for index, row in enumerate(rows):
         columns: list[str] = []
         reasons: list[str] = []
         severity = "review"
@@ -136,6 +190,10 @@ def build_review_diagnostics(rows: list[dict[str, Any]]) -> dict[str, Any]:
             if needs_review_reason:
                 append_unique(columns, "needs_review_reason")
             append_unique(reasons, needs_review_reason or "needs_review_flagged")
+        # genre decides the destination, but null stays an acceptable reviewed value.
+        if not as_str(row.get("genre")).strip():
+            append_unique(columns, "genre")
+            append_unique(reasons, "missing_genre")
 
         folder_title = by_program_group_from_path(path_value)
         if folder_title and program_title and looks_swallowed_program_title(program_title, folder_title):
@@ -146,7 +204,10 @@ def build_review_diagnostics(rows: list[dict[str, Any]]) -> dict[str, Any]:
             continue
 
         rows_needing_review += 1
-        if any(reason.startswith("missing_") or reason in {"invalid_air_date", "missing_or_invalid_needs_review"} for reason in reasons):
+        if any(
+            (reason.startswith("missing_") and reason != "missing_genre") or reason == "invalid_air_date"
+            for reason in reasons
+        ):
             required_field_missing_rows += 1
         if "invalid_air_date" in reasons:
             invalid_air_date_rows += 1
@@ -174,11 +235,14 @@ def build_review_diagnostics(rows: list[dict[str, Any]]) -> dict[str, Any]:
                         "program_title": preview_text(row.get("program_title")),
                         "air_date": preview_text(row.get("air_date")),
                         "subtitle": preview_text(row.get("subtitle")),
+                        "genre": preview_text(row.get("genre")),
                         "needs_review": row.get("needs_review") if isinstance(row.get("needs_review"), bool) else None,
                         "needs_review_reason": preview_text(row.get("needs_review_reason")),
                     },
+                    "placement": placements[index] if placements else None,
                     "evidence": {
                         "raw": preview_text(evidence_raw),
+                        "epg_genre": epg_genre_text(row),
                     },
                 }
             )
@@ -198,6 +262,48 @@ def build_review_diagnostics(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def epg_genre_text(row: dict[str, Any]) -> str | None:
+    from path_placement_rules import _primary_epg_genre
+
+    return preview_text(_primary_epg_genre(row))
+
+
+def build_row_preview_lines(
+    rows: list[dict[str, Any]],
+    placements: list[dict[str, Any] | None],
+) -> list[str]:
+    """Read-only genre/destination per row, then a fill-in block for empty genres."""
+    listed = [(row, placement) for row, placement in zip(rows, placements) if as_str(row.get("path_id"))]
+    if not listed:
+        return []
+    lines = ["# Read-only. Editing row_previews changes nothing; corrections go in row_overrides.", "row_previews:"]
+    for row, placement in listed:
+        lines.append(f"  - path_id: {json_scalar(row['path_id'])}")
+        for key, value in (
+            ("path", as_str(row.get("path")) or None),
+            ("program_title", preview_text(row.get("program_title"))),
+            ("genre", preview_text(row.get("genre"))),
+            ("epg_genre", epg_genre_text(row)),
+        ):
+            lines.append(f"    {key}: {json.dumps(value, ensure_ascii=False)}")
+        if placement:
+            for key in ("genre_route", "destination", "basis", "error"):
+                lines.append(f"    {key}: {json.dumps(placement[key], ensure_ascii=False)}")
+
+    missing = [row for row, _ in listed if not as_str(row.get("genre")).strip()]
+    if missing:
+        # Commented out so that an untouched draft carries no decisions.
+        lines.append("# Rows without a genre. Uncomment row_overrides and the rows you decide, then fill in")
+        lines.append("# genre and review_note. Leave a row commented to accept it with genre: null.")
+        lines.append("# row_overrides:")
+        for row in missing:
+            title = preview_text(row.get("program_title")) or ""
+            lines.append(f"#   {json_scalar(row['path_id'])}:  # {' '.join(title.split())}")
+            lines.append('#     genre: ""')
+            lines.append('#     review_note: ""')
+    return lines
+
+
 def build_yaml(
     source_jsonl_path: str,
     rows_total: int,
@@ -206,6 +312,7 @@ def build_yaml(
     include_unknown: bool,
     stats: list[dict[str, Any]],
     cohort: dict[str, Any] | None = None,
+    row_preview_lines: list[str] | None = None,
 ) -> str:
     lines: list[str] = []
     lines.append("# Auto-generated candidate YAML from extraction output.")
@@ -240,6 +347,7 @@ def build_yaml(
             for index in range(sample_count):
                 lines.append(f"      - path: {json_scalar(sample_paths[index] if index < len(sample_paths) else '')}")
                 lines.append(f"        raw: {json_scalar(sample_raw_names[index] if index < len(sample_raw_names) else '')}")
+    lines.extend(row_preview_lines or [])
     return "\n".join(lines) + "\n"
 
 
@@ -262,6 +370,8 @@ def generate_review_yaml(
     include_unknown: bool = False,
     max_samples_per_program: int = 3,
     only_if_reviewable: bool = False,
+    drive_routes: str = "",
+    dest_root: str = "",
 ) -> dict[str, Any]:
     if not os.path.exists(source_jsonl_path):
         return {
@@ -271,7 +381,8 @@ def generate_review_yaml(
         }
 
     rows = read_jsonl_rows(source_jsonl_path)
-    review = build_review_diagnostics(rows)
+    placements = build_placement_previews(rows, drive_routes=drive_routes, dest_root=dest_root)
+    review = build_review_diagnostics(rows, placements)
     if only_if_reviewable and review["summary"]["rowsNeedingReview"] <= 0:
         return {
             "ok": True,
@@ -343,6 +454,7 @@ def generate_review_yaml(
         include_unknown,
         stats,
         cohort,
+        build_row_preview_lines(rows, placements),
     )
 
     Path(resolved_output_path).parent.mkdir(parents=True, exist_ok=True)
@@ -374,6 +486,8 @@ def main() -> int:
     parser.add_argument("--include-unknown", action="store_true")
     parser.add_argument("--max-samples-per-program", type=int, default=3)
     parser.add_argument("--only-if-reviewable", action="store_true")
+    parser.add_argument("--drive-routes", default="", help="drive_routes.yaml used to preview destinations")
+    parser.add_argument("--dest-root", default="", help="Single destination used when no drive routes are configured")
     args = parser.parse_args()
 
     result = generate_review_yaml(
@@ -383,6 +497,8 @@ def main() -> int:
         include_unknown=bool(args.include_unknown),
         max_samples_per_program=args.max_samples_per_program,
         only_if_reviewable=bool(args.only_if_reviewable),
+        drive_routes=args.drive_routes,
+        dest_root=args.dest_root,
     )
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result.get("ok") else 1

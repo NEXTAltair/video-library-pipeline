@@ -23,6 +23,7 @@ type ReviewCandidate = {
     program_title?: string;
     air_date?: string;
     subtitle?: string;
+    genre?: string;
     needs_review?: boolean;
     needs_review_reason?: string;
 
@@ -120,6 +121,11 @@ export function buildReviewDiagnostics(rows: AnyObj[]): {
       if (needsReviewReason) appendUnique(columns, "needs_review_reason");
       appendUnique(reasons, needsReviewReason || "needs_review_flagged");
     }
+    // genre decides the destination, but null stays an acceptable reviewed value.
+    if (!asStr(r.genre).trim()) {
+      appendUnique(columns, "genre");
+      appendUnique(reasons, "missing_genre");
+    }
 
     const folderTitle = byProgramGroupFromPath(pathValue);
     if (folderTitle && programTitle && looksSwallowedProgramTitle(programTitle, folderTitle)) {
@@ -129,7 +135,7 @@ export function buildReviewDiagnostics(rows: AnyObj[]): {
 
     if (reasons.length === 0) continue;
     rowsNeedingReview += 1;
-    if (reasons.some((x) => x.startsWith("missing_") || x === "invalid_air_date" || x === "missing_or_invalid_needs_review")) {
+    if (reasons.some((x) => (x.startsWith("missing_") && x !== "missing_genre") || x === "invalid_air_date")) {
       requiredFieldMissingRows += 1;
     }
     if (reasons.includes("invalid_air_date")) invalidAirDateRows += 1;
@@ -150,6 +156,7 @@ export function buildReviewDiagnostics(rows: AnyObj[]): {
           program_title: previewText(r.program_title),
           air_date: previewText(r.air_date),
           subtitle: previewText(r.subtitle),
+          genre: previewText(r.genre),
           needs_review: typeof r.needs_review === "boolean" ? r.needs_review : undefined,
           needs_review_reason: previewText(r.needs_review_reason),
 
@@ -361,15 +368,13 @@ export function registerToolExportProgramYaml(api: PluginApi, getCfg: GetCfgFn) 
               "air_date",
               "needs_review",
               "needs_review_reason",
-
-
+              "genre",
               "aliases_in_yaml",
             ],
             reviewColumnsOutOfScope: [
               "destination_folder_path",
               "filesystem_move_plan",
               "category_assignment",
-              "genre_classification_for_move",
             ],
             reportingRule:
               "Ask the human to review specific records and columns using reviewCandidates (path + columns + reasons). Do not request generic title consistency checks only.",

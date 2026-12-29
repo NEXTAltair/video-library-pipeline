@@ -107,6 +107,12 @@ row_overrides:
     review_note: 'Explain the recording-specific evidence and correction.'
 ```
 
+The exported YAML lists every row under `row_previews` with its genre, EPG genre,
+planned destination and the rule that chose it (`basis`). It is read-only: edits
+there are ignored. Rows with an empty genre are flagged `missing_genre` and get a
+commented `row_overrides` stub; uncomment only the rows you decide. A stub left
+commented accepts that row with `genre: null`, so check its destination first.
+
 The key must belong to this exact review cohort. Allowed values are content
 metadata only: `program_title`, `air_date`, `episode_no`, `subtitle`, `genre`,
 `franchise`, `broadcaster`, `channel`, `epg_genres`, `epg_genre`,
