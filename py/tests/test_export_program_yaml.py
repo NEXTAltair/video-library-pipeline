@@ -151,3 +151,18 @@ def test_unreadable_routes_are_reported_without_blocking_the_export(tmp_path) ->
     result = generate_review_yaml(str(source), drive_routes=str(tmp_path / "missing.yaml"))
     assert result["ok"] is True
     assert result["reviewCandidates"][0]["placement"]["error"].startswith("drive_routes_unreadable")
+
+
+def test_basis_names_movie_grouping_only_when_it_chose_the_destination(tmp_path) -> None:
+    from export_program_yaml import build_placement_previews
+
+    (tmp_path / "grouping.yaml").write_text(
+        'default_dest_root: "L:\\\\Movies"\nframes: [金曜ロードショー]\nseries: []\n', encoding="utf-8")
+    routes = tmp_path / "drive_routes.yaml"
+    routes.write_text(ROUTES + "movie_grouping_path: grouping.yaml\n", encoding="utf-8")
+    grouped, plain = build_placement_previews(
+        [genre_row("p1", "It Follows", None, path=r"B:\Unwatched\金曜ロードショー「It Follows」_2026_08_28.mp4"),
+         genre_row("p2", "番組A", None)], drive_routes=str(routes))
+    assert grouped["destination"].startswith("L:\\Movies\\金曜ロードショー\\")
+    assert grouped["basis"] == "movie_grouping"
+    assert plain["basis"] == "no_match:default_dest"

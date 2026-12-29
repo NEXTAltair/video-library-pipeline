@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -117,6 +118,9 @@ def build_placement_previews(
             error = f"drive_routes_unreadable: {exc}"
             return [{"genre_route": None, "destination": None, "basis": None, "error": error} for _ in rows]
 
+    ungrouped = copy.copy(routes)
+    if ungrouped is not None:
+        ungrouped.movie_grouping = None
     previews: list[dict[str, Any] | None] = []
     for row in rows:
         src = as_str(row.get("path"))
@@ -132,6 +136,8 @@ def build_placement_previews(
                 basis = routes.resolve(row)[1]
                 if basis != "genre_override" and routes.resolve_work(as_str(row.get("program_title"))):
                     basis = "work_route"
+                elif destination != build_routed_dest_path(ungrouped, src, row)[0]:
+                    basis = "movie_grouping"
                 elif basis == "no_match":
                     basis = "no_match:default_dest"
         except Exception as exc:
