@@ -686,6 +686,9 @@ class SourceRootWorkflowService:
                     "--output",
                     str(review_output_path),
                     "--only-if-reviewable",
+                    "--dest-root",
+                    dest_root_win,
+                    *(["--drive-routes", config.drive_routes] if config.drive_routes else []),
                 ],
                 str(self.py_root),
             )

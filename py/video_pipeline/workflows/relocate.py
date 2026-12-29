@@ -2328,6 +2328,10 @@ class RelocateWorkflowService:
                     metadata_artifact.path,
                     "--output",
                     str(review_output_path),
+                    *(["--dest-root", str(run.config_snapshot["destRoot"])]
+                      if run.config_snapshot.get("destRoot") else []),
+                    *(["--drive-routes", str(run.config_snapshot["driveRoutes"])]
+                      if run.config_snapshot.get("driveRoutes") else []),
                 ],
                 str(self.py_root),
             )
