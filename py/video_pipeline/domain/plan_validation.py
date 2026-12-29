@@ -113,8 +113,7 @@ def validate_move_candidate(
         return MoveValidationResult(ok=False, skip_reason="needs_review")
 
     prog = md.get("program_title")
-    air = md.get("air_date")
-    if not air or not prog:
+    if not prog:
         return MoveValidationResult(ok=False, skip_reason="missing_required_fields")
 
     # Subtitle separator check (▽▼◇)
@@ -137,6 +136,9 @@ def validate_move_candidate(
     else:
         return MoveValidationResult(ok=False, skip_reason="no_dest_configured")
 
+    # Only a destination that uses the date makes an unknown date a blocker (#220).
+    if dst_err == "missing_air_date":
+        return MoveValidationResult(ok=False, skip_reason="missing_required_fields")
     if not dst or dst_err:
         return MoveValidationResult(ok=False, skip_reason=dst_err or "build_dest_failed")
 

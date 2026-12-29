@@ -377,6 +377,27 @@ def preflight(store, config, *, gate_type="metadata_review"):
     return run, gates, db, prepared
 
 
+def _hold_stored_metadata(con, row, *, date_cleared, context):
+    """Keep planners from moving a held row by the metadata it already had."""
+    from db_helpers import reconstruct_path_metadata, split_path_metadata
+    stored = con.execute("SELECT * FROM path_metadata WHERE path_id=?", (row["path_id"],)).fetchone()
+    if stored is None:
+        return
+    current = reconstruct_path_metadata(stored)
+    history = list(current.get("source_history") or [])
+    history.append({"source": "review_held", "at": now_iso(), "previous_air_date": current.get("air_date"),
+                    "previous_needs_review": bool(current.get("needs_review")), "review_context": context})
+    reasons = [part.strip() for part in str(current.get("needs_review_reason") or "").split(",") if part.strip()]
+    current.update(source_history=history, needs_review=True,
+                   needs_review_reason=",".join(dict.fromkeys([*reasons, "missing_air_date"])))
+    if date_cleared:
+        # The reviewer rejected the stored date itself, not just the extraction's.
+        current["air_date"] = None
+    promoted, data_json = split_path_metadata(current)
+    con.execute("UPDATE path_metadata SET data_json=?, air_date=?, needs_review=1, updated_at=? WHERE path_id=?",
+                (data_json, promoted.get("air_date"), now_iso(), row["path_id"]))
+
+
 def record_held_rows(store, run_id, summary):
     """Report rows left unaccepted by a partial acceptance; replay adds nothing."""
     from video_pipeline.workflows.models import Diagnostic, DiagnosticSeverity
@@ -461,6 +482,11 @@ def apply_reviewed_metadata(store, config, *, gate_type="metadata_review"):
                                              'genre_only': item['genreOnly']})
                 for key in summary:
                     summary[key] += part[key]
+            for item in prepared:
+                for row in item["undated"]:
+                    _hold_stored_metadata(
+                        con, row, date_cleared="air_date" in item["reviewedFields"].get(str(row["path_id"]), ()),
+                        context={"run_id": run.run_id, "accepted_digest": fingerprint})
             # Merge/resolution can retain an existing genre absent in a draft.
             # Validate the actual prospective records before committing too.
             from db_helpers import latest_path_metadata

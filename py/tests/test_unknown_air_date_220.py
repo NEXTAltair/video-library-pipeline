@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -12,6 +14,7 @@ import yaml
 from tests.test_reviewed_metadata_application import _digests, _partition_fixture, db_state, fixture
 from export_program_yaml import build_placement_previews, build_review_diagnostics
 from video_pipeline.application.reviewed_metadata import apply_reviewed_metadata, record_held_rows
+from video_pipeline.db.file_identity import ensure_identity_schema
 from video_pipeline.workflows import SourceRootWorkflowService
 
 ROUTES = r"""
@@ -143,3 +146,57 @@ def test_review_screen_requires_a_date_only_where_the_destination_uses_it(tmp_pa
     assert [c["severity"] for c in result["candidates"]] == ["review", "required"]
     assert result["summary"]["requiredFieldMissingRows"] == 1
     assert result["summary"]["reasonCounts"] == {"missing_air_date": 2}
+
+
+def plan(tmp_path, db):
+    """The real source-root planner over both fixture recordings."""
+    with closing(sqlite3.connect(db)) as con:
+        ensure_identity_schema(con)
+        con.commit()
+    inventory = tmp_path / "inventory.jsonl"
+    inventory.write_text("".join(json.dumps({"path": rf"B:\Unwatched\show{i}.mp4"}) + "\n" for i in range(2)))
+    script = Path(__file__).parents[1] / "make_move_plan_from_inventory.py"
+    done = subprocess.run([sys.executable, str(script), "--db", str(db), "--inventory", str(inventory),
+                           "--source-root", r"B:\Unwatched", "--dest-root", r"B:\VideoLibrary",
+                           "--drive-routes", str(tmp_path / "drive_routes.yaml"),
+                           "--out", str(tmp_path / "plan.jsonl")], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    summary = json.loads(done.stdout.strip().splitlines()[-1])
+    return summary, json.loads(Path(summary["conflicts_path"]).read_text(encoding="utf-8"))
+
+
+def test_planner_places_accepted_undated_rows(tmp_path):
+    store, db, cfg = undated(tmp_path, [{"program_title": "ドラマA", "genre": "ドラマ", "air_date": None}] * 2)
+    apply_reviewed_metadata(store, cfg)
+    summary, excluded = plan(tmp_path, db)
+    # The fixture files do not exist, so both reach the file check with a destination.
+    assert summary["skipped_missing_fields"] == 0
+    assert [row["dst"] for row in excluded] == [rf"D:\Drama\ドラマA\show{i}.mp4" for i in range(2)]
+
+
+@pytest.mark.parametrize("cleared", [True, False])
+def test_held_row_is_not_planned_by_its_earlier_metadata(tmp_path, cleared):
+    rows = [{"program_title": "番組A", "genre": "バラエティ"},
+            {"program_title": "番組B", "genre": "バラエティ", **({} if cleared else {"air_date": None})}]
+    store, db, cfg = undated(tmp_path, rows)
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("INSERT INTO path_metadata(path_id,source,data_json,updated_at,program_title,air_date,needs_review)"
+                    " VALUES ('p1','agent_accepted',?,'before','番組B','2026-10-10',0)",
+                    (json.dumps({"genre": "バラエティ", "review_acceptance": "agent_accepted"}),))
+        con.commit()
+    if cleared:
+        draft = Path(cfg.review_yaml_paths[1])
+        body = yaml.safe_load(draft.read_text())
+        body["row_overrides"] = {"p1": {"air_date": None, "review_note": "The stored date came from the file time."}}
+        draft.write_text(yaml.safe_dump(body))
+    assert [row["pathId"] for row in apply_reviewed_metadata(store, cfg)["heldRows"]] == ["p1"]
+    with closing(sqlite3.connect(db)) as con:
+        air, needs, raw = con.execute(
+            "SELECT air_date,needs_review,data_json FROM path_metadata WHERE path_id='p1'").fetchone()
+    stored = json.loads(raw)
+    assert (air, needs) == (None if cleared else "2026-10-10", 1)
+    assert stored["needs_review_reason"] == "missing_air_date" and stored["genre"] == "バラエティ"
+    assert stored["source_history"][-1]["previous_air_date"] == "2026-10-10"
+    summary, excluded = plan(tmp_path, db)
+    assert summary["skipped_needs_review"] == 1
+    assert [row["path_id"] for row in excluded] == ["p0"]

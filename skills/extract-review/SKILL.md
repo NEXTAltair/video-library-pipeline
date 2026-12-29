@@ -132,7 +132,8 @@ extraction guessed one from the file time (`air_date_from_mtime`) and no evidenc
 supports it. A row whose destination has no year/month folder (`by_title`,
 `by_syllabary`, `by_work`, `flat`) is accepted with the date unknown. A row whose
 destination needs the date is held: it is not accepted, the other rows are, and
-the result lists it in `heldRows` and in the
+its earlier metadata, if any, is marked `needs_review`, and the result lists it in
+`heldRows` and in the
 `metadata_rows_held_without_air_date` diagnostic. When every row would be held,
 or when a `metadata_partition` selects such a row, the acceptance is rejected.
 

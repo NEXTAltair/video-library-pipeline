@@ -88,6 +88,9 @@ def reconstruct_path_metadata(row) -> dict[str, Any]:
                 data[key] = bool(val)
             else:
                 data[key] = val
+        elif key == "air_date":
+            # An unknown date is a stored value, not a broken metadata contract (#220).
+            data.setdefault(key, None)
 
     return data
 
