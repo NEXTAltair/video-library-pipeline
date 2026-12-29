@@ -21,6 +21,7 @@ from video_pipeline.platform.pathscan_common import (
 )
 
 from video_pipeline.platform.resources import default_program_aliases
+from video_pipeline.domain.review_provenance import acceptance_provenance
 from video_pipeline.domain.routing_inventory import default_relocate_roots
 
 from .models import (
@@ -69,6 +70,7 @@ CALL_REJECTION_CODES = frozenset({
     "relocate_apply_plan_not_available",
     "relocate_apply_plan_not_current",
     "relocate_apply_already_started",
+    "relocate_apply_invalid_confirmation",
 })
 
 
@@ -600,6 +602,25 @@ class RelocateWorkflowService:
                 code="relocate_subset_rejected", severity=DiagnosticSeverity.ERROR, message=str(exc))
             return self._reject_call(run, "relocate_subset_rejected", diagnostic)
 
+    @staticmethod
+    def _move_approval(config: RelocateApplyConfig, plan: ArtifactRef) -> dict[str, Any]:
+        """Who approved moving this exact plan; kept with the write-once internal plan artifact."""
+        try:
+            provenance = acceptance_provenance(config.acceptance, config.human_confirmation)
+        except ValueError as exc:
+            raise RelocateApplyRejected(Diagnostic(
+                code="relocate_apply_invalid_confirmation", severity=DiagnosticSeverity.ERROR, message=str(exc),
+                details={"artifactId": plan.id, "acceptance": config.acceptance},
+            )) from exc
+        confirmation = provenance["human_confirmation"] or {}
+        return {
+            "acceptance": provenance["review_acceptance"],
+            "confirmedBy": confirmation.get("confirmed_by"),
+            "evidence": confirmation.get("evidence"),
+            "planArtifactId": plan.id,
+            "planSha256": plan.sha256,
+        }
+
     def _powershell(self) -> PowerShellRunner:
         if self.powershell_runner is not None:
             return self.powershell_runner
@@ -612,6 +633,7 @@ class RelocateWorkflowService:
         store = WorkflowStore(local_path_from_any(config.windows_ops_root))
         try:
             plan_artifact = self._validate_apply_plan(store, config.run_id, config.artifact_id)
+            move_approval = self._move_approval(config, plan_artifact)
         except RelocateApplyRejected as exc:
             return self._block_apply(store, config.run_id, "relocate_apply_rejected", exc.diagnostic)
         except Exception as exc:
@@ -714,7 +736,7 @@ class RelocateWorkflowService:
                 producer="RelocateWorkflowService.apply",
                 artifact_id="relocate_internal_move_plan",
                 input_artifact_ids=[plan_artifact.id, backup_artifact.id],
-                metadata={"plannedRows": len(planned_rows)},
+                metadata={"plannedRows": len(planned_rows), "moveApproval": move_approval},
             )
 
             store.transition_run(config.run_id, WorkflowPhase.APPLYING)
