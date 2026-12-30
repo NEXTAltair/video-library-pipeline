@@ -360,7 +360,18 @@ def load_drive_routes(yaml_path: str | Path) -> DriveRoutes:
         raise FileNotFoundError(f"drive_routes.yaml not found: {p}")
 
     data = _load_yaml_file(p)
+    grouping_data = None
+    if data.get("movie_grouping_path"):
+        from video_pipeline.platform.pathscan_common import windows_to_wsl_path
+        grouping_path = Path(windows_to_wsl_path(str(data["movie_grouping_path"])).replace("\\", "/"))
+        if not grouping_path.is_absolute():
+            grouping_path = p.parent / grouping_path
+        grouping_data = _load_yaml_file(grouping_path)
+    return build_drive_routes(data, grouping_data)
 
+
+def build_drive_routes(data: dict[str, Any], grouping_data: dict[str, Any] | None) -> DriveRoutes:
+    """Build routes from parsed YAML; grouping_data is the movie_grouping_path content."""
     default_dest = str(data.get("default_dest") or "")
     default_layout = normalize_layout_name(str(data.get("default_layout") or "by_program_year_month"))
     routes = [DriveRoute(r) for r in data.get("routes", []) if r.get("genre")]
@@ -371,11 +382,7 @@ def load_drive_routes(yaml_path: str | Path) -> DriveRoutes:
     movie_grouping = None
     if data.get("movie_grouping_path"):
         from .movie_grouping import MovieGrouping
-        from video_pipeline.platform.pathscan_common import windows_to_wsl_path
-        grouping_path = Path(windows_to_wsl_path(str(data["movie_grouping_path"])).replace("\\", "/"))
-        if not grouping_path.is_absolute():
-            grouping_path = p.parent / grouping_path
-        movie_grouping = MovieGrouping(_load_yaml_file(grouping_path))
+        movie_grouping = MovieGrouping(grouping_data)
     return DriveRoutes(default_dest=default_dest, default_layout=default_layout, routes=routes, movie_grouping=movie_grouping, work_routes=work_routes, genre_overrides=data.get("genre_overrides"))
 
 

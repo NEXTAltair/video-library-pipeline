@@ -18,3 +18,6 @@ artifacts/
 
 # Local OpenClaw workspace state
 /.openclaw/
+
+# Hand-made copies of the personal placement rules.
+rules/*.bak*
