@@ -21,6 +21,11 @@ from video_pipeline.platform.writer_lock import writer_lock
 
 TOP_LEVEL_KEYS = {"default_dest", "default_layout", "routes", "movie_grouping_path", "work_routes", "genre_overrides"}
 ROUTE_KEYS = {"genre", "dest_root", "layout", "epg_genre_match", "title_patterns", "layout_rules"}
+GROUPING_KEYS = {"version", "default_dest_root", "frames", "series"}
+SERIES_KEYS = {"folder", "dest_root", "works", "work_layout"}
+WORK_KEYS = {"title", "aliases", "folder"}
+WORK_ROUTE_KEYS = {"works", "dest_root", "layout"}
+LAYOUT_RULE_KEYS = {"layout", "programs", "epg_genre_match"}
 ROUTES_NAME = "drive_routes.yaml"
 GROUPING_NAME = "movie_grouping.yaml"
 
@@ -67,6 +72,12 @@ def _absolute_root(value, where):
         raise ConfigError(f"{where} must be an absolute Windows path: {value!r}")
 
 
+def _known_keys(item, allowed, where):
+    unknown = sorted(str(key) for key in set(item) - allowed)
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {unknown}")
+
+
 def _layout(value, where):
     if not isinstance(value, str) or normalize_layout_name(value) not in KNOWN_LAYOUTS:
         raise ConfigError(f"{where}: unknown layout {value!r}")
@@ -75,9 +86,7 @@ def _layout(value, where):
 def validate(routes_raw, grouping_raw):
     """Reject what the tolerant runtime loader would silently ignore."""
     data = _parse(routes_raw, ROUTES_NAME)
-    unknown = sorted(str(key) for key in set(data) - TOP_LEVEL_KEYS)
-    if unknown:
-        raise ConfigError(f"{ROUTES_NAME}: unknown keys {unknown}")
+    _known_keys(data, TOP_LEVEL_KEYS, ROUTES_NAME)
     _absolute_root(data.get("default_dest"), "default_dest")
     if "default_layout" in data:
         _layout(data["default_layout"], "default_layout")
@@ -95,9 +104,7 @@ def validate(routes_raw, grouping_raw):
         if genre in genres:
             raise ConfigError(f"{where}: duplicate genre {genre}")
         genres.add(genre)
-        unknown = sorted(str(key) for key in set(route) - ROUTE_KEYS)
-        if unknown:
-            raise ConfigError(f"{where} ({genre}): unknown keys {unknown}")
+        _known_keys(route, ROUTE_KEYS, f"{where} ({genre})")
         _absolute_root(route.get("dest_root"), f"{where} ({genre}) dest_root")
         if "layout" in route:
             _layout(route["layout"], f"{where} ({genre})")
@@ -114,10 +121,20 @@ def validate(routes_raw, grouping_raw):
         build_drive_routes(data, grouping)
     except Exception as exc:
         raise ConfigError(f"placement rules rejected: {exc}") from exc
+    for route in routes:
+        for rule in route.get("layout_rules") or []:
+            _known_keys(rule, LAYOUT_RULE_KEYS, f"layout_rules of {route['genre']}")
+    for route in data.get("work_routes") or []:
+        _known_keys(route, WORK_ROUTE_KEYS, f"work route {route['dest_root']}")
     if grouping is not None:
         if grouping.get("default_dest_root") is not None:
             _absolute_root(grouping["default_dest_root"], "movie_grouping default_dest_root")
+        _known_keys(grouping, GROUPING_KEYS, GROUPING_NAME)
         for item in grouping.get("series") or []:
+            _known_keys(item, SERIES_KEYS, f"movie_grouping series {item.get('folder')}")
+            for work in item.get("works") or []:
+                if isinstance(work, dict):
+                    _known_keys(work, WORK_KEYS, f"movie_grouping work {work.get('title')}")
             _absolute_root(item.get("dest_root"), f"movie_grouping series {item.get('folder')} dest_root")
     return {"routes": len(routes), "workRoutes": len(data.get("work_routes") or []),
             "movieGrouping": grouping is not None}
@@ -240,8 +257,8 @@ class PlacementConfig:
                              previous=previous)
         return entry, live, True
 
-    def _install(self, target, before):
-        """Write both files, read them back, and put the old bytes back on any failure."""
+    def _install(self, target, before, **record):
+        """Write, read back and record; any failure puts the old bytes of both files back."""
         grouping_path = Path(target["groupingPath"]) if target["groupingPath"] else None
         old_grouping = grouping_path.read_bytes() if grouping_path and grouping_path.is_file() else None
         try:
@@ -252,7 +269,8 @@ class PlacementConfig:
             readback = _read_state(self.live)
             if _identity(readback) != _identity(target):
                 raise ConfigError("readback does not match the requested content")
-            return validate(readback["routes"], readback["grouping"])
+            validate(readback["routes"], readback["grouping"])
+            return self._record(target, previous=before, **record)
         except BaseException:
             _write_atomic(self.live, before["routes"])
             if grouping_path:
@@ -292,8 +310,7 @@ class PlacementConfig:
             head, live, _ = self._capture_live("変更前の状態 (履歴の外で編集された分を含む)", kind="unrecorded")
             if _identity(target) == _identity(live):
                 return {"changed": False, "entry": head, "validation": summary}
-            self._install(target, live)
-            entry = self._record(target, kind="apply", reason=reason, parent=head["id"], previous=live)
+            entry = self._install(target, live, kind="apply", reason=reason, parent=head["id"])
             return {"changed": True, "entry": entry, "validation": summary, "diff": _diff(live, target)}
 
     def rollback(self, reason):
@@ -306,9 +323,8 @@ class PlacementConfig:
             goal, target = self._load(head["parent"])
             summary = validate(target["routes"], target["grouping"])
             _refuse_unrecorded_overwrite(target, live)
-            self._install(target, live)
-            entry = self._record(target, kind="rollback", reason=reason, parent=goal["parent"], previous=live,
-                                 restores=goal["id"])
+            entry = self._install(target, live, kind="rollback", reason=reason, parent=goal["parent"],
+                                  restores=goal["id"])
             return {"changed": True, "entry": entry, "validation": summary, "diff": _diff(live, target)}
 
     def history(self):

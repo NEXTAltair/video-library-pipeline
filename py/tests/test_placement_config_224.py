@@ -130,6 +130,55 @@ def test_failed_readback_restores_both_files(env, monkeypatch):
     assert [e["kind"] for e in config.entries()] == ["unrecorded"]
 
 
+@pytest.mark.parametrize("old,new", [
+    ("  works: [作品A]", "  works: [作品A]\n  work_layuot: by_work"),
+    ("works: [作品A]", "works: [{title: 作品A, alias: [別名]}]"),
+    ("frames:", "frame: []\nframes:"),
+])
+def test_misspelled_grouping_keys_are_refused(env, old, new):
+    config, tmp = env
+    with pytest.raises(ConfigError, match="unknown keys"):
+        config.apply("誤字", grouping=edited(tmp, GROUPING.replace(old, new)))
+
+
+@pytest.mark.parametrize("extra", [
+    "work_routes:\n- works: [作品X]\n  dest_root: 'N:\\X'\n  layuot: by_title\n",
+    "- genre: drama\n  dest_root: 'D:\\Drama'\n  layout_rules:\n  - layout: flat\n    programs: [番組]\n    program: [番組]\n",
+])
+def test_misspelled_nested_route_keys_are_refused(env, extra):
+    config, tmp = env
+    text = ROUTES.replace("movie_grouping_path", extra + "movie_grouping_path")
+    with pytest.raises(ConfigError, match="unknown keys"):
+        config.apply("誤字", edited(tmp, text))
+
+
+@pytest.mark.parametrize("action", ["apply", "rollback"])
+def test_failed_history_write_restores_live_files(env, monkeypatch, action):
+    config, tmp = env
+    config.apply("変更", edited(tmp, ROUTES.replace("D:\\Anime", "E:\\Anime")),
+                 edited(tmp, GROUPING.replace("作品A", "作品B"), "g.yaml"))
+    before = placement_config._read_state(config.live)
+    count = len(config.entries())
+    real = placement_config._write_atomic
+
+    def full(path, raw):
+        if path.name == "entry.json":
+            raise OSError("no space left")
+        real(path, raw)
+
+    monkeypatch.setattr(placement_config, "_write_atomic", full)
+    with pytest.raises(OSError, match="no space"):
+        if action == "apply":
+            config.apply("次", edited(tmp, ROUTES.replace("D:\\Anime", "F:\\Anime")), edited(tmp, GROUPING, "g.yaml"))
+        else:
+            config.rollback("戻す")
+    assert placement_config._read_state(config.live) == before
+    monkeypatch.undo()
+    assert len(config.entries()) == count
+    config.rollback("戻す")
+    assert config.live.read_text(encoding="utf-8") == ROUTES
+
+
 def test_tampered_history_is_not_restored(env):
     config, tmp = env
     config.apply("変更", edited(tmp, ROUTES.replace("D:\\Anime", "E:\\Anime")))
