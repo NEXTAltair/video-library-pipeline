@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 
 from video_pipeline.application.metadata_partition import bind_queue, split_rows
-from video_pipeline.domain.review_provenance import acceptance_provenance
+from video_pipeline.domain.review_provenance import acceptance_provenance, placement_confirmation
 from backup_mediaops_db import backup_db
 from export_program_yaml import by_program_group_from_path, lower_compact, looks_swallowed_program_title
 from mediaops_schema import begin_immediate, connect_db, create_schema_if_needed
@@ -43,7 +43,12 @@ REVIEW_FIELDS = {'program_title', 'air_date', 'episode_no', 'subtitle', 'genre',
                  'broadcaster', 'channel', 'epg_genres', 'epg_genre', 'epg_description',
                  'needs_review', 'needs_review_reason', 'review_note',
                  # Owner-assigned order inside a series folder (ゴジラ#03 → ゴジラ / 3).
-                 'series_order', 'series_abbr'}
+                 'series_order', 'series_abbr',
+                 # true: this recording belongs at its current path; false withdraws that (#215).
+                 'placement_confirmed'}
+
+# Review fields stored under another key once accepted.
+STORED_FIELDS = {'placement_confirmed': 'placement_confirmation'}
 
 
 def _review_overrides(rows, overrides):
@@ -72,11 +77,13 @@ def _review_overrides(rows, overrides):
         if 'series_order' in edited and edited['series_order'] is not None and not (
                 type(edited['series_order']) is int and edited['series_order'] >= 0):
             raise ValueError('reviewed series_order must be a non-negative integer or null')
-        for key in REVIEW_FIELDS - {'air_date', 'episode_no', 'epg_genres', 'needs_review', 'series_order'}:
+        for key in REVIEW_FIELDS - {'air_date', 'episode_no', 'epg_genres', 'needs_review', 'series_order',
+                                    'placement_confirmed'}:
             if key in edited and edited[key] is not None and not isinstance(edited[key], str):
                 raise ValueError(f'reviewed {key} must be a string or null')
-        if 'needs_review' in edited and type(edited['needs_review']) is not bool:
-            raise ValueError('reviewed needs_review must be boolean')
+        for key in ('needs_review', 'placement_confirmed'):
+            if key in edited and type(edited[key]) is not bool:
+                raise ValueError(f'reviewed {key} must be boolean')
         if 'episode_no' in edited and edited['episode_no'] is not None and not (type(edited['episode_no']) is int or isinstance(edited['episode_no'], str)):
             raise ValueError('reviewed episode_no must be an integer, string or null')
         if 'epg_genres' in edited and edited['epg_genres'] is not None and not isinstance(edited['epg_genres'], list):
@@ -155,6 +162,12 @@ def review_rows(rows, hints, row_overrides=None, *, acceptance="agent_accepted",
         edited = dict(row)
         row_edit = overrides.get(str(row.get('path_id') or ''), {})
         edited.update(row_edit)
+        confirmed = edited.pop('placement_confirmed', None) if 'placement_confirmed' in row_edit else None
+        if confirmed is not None:
+            if confirmed and not edited.get('path'):
+                raise ValueError('placement_confirmed requires the recording path')
+            edited['placement_confirmation'] = (
+                placement_confirmation(edited['path'], row_edit['review_note'], now_iso()) if confirmed else None)
         title = str(edited.get("program_title") or "").strip()
         canonical = aliases.get(lower_compact(title))
         if not canonical:
@@ -171,7 +184,8 @@ def review_rows(rows, hints, row_overrides=None, *, acceptance="agent_accepted",
             raise ValueError(f"invalid reviewed metadata: {reason}")
         if not edited.get("program_title"):
             raise ValueError("reviewed metadata requires title")
-        if not edited.get("air_date") and (needs_air_date is None or needs_air_date(edited)):
+        # A confirmed placement needs no destination, so it needs no date for one.
+        if not edited.get("air_date") and not confirmed and (needs_air_date is None or needs_air_date(edited)):
             if undated is None:
                 raise ValueError("reviewed metadata requires air_date for this destination: "
                                  f"path_id={edited.get('path_id')}")
@@ -332,6 +346,9 @@ def preflight(store, config, *, gate_type="metadata_review"):
         if genre_only and (body['hints'] or row_edits):
             raise ValueError('program genre review cannot be combined with identity/row edits')
         edits = program_edits or row_edits
+        if run.flow != "relocate" and any("placement_confirmed" in fields for fields in edits.values()
+                                          if isinstance(fields, dict)):
+            raise ValueError("placement_confirmed applies only to a relocate review")
         # An explicit partition already names every accepted row, and placed rows
         # have no later planning step, so neither may silently drop a row.
         undated = None if partitioned or gate_type == PLACED_REVIEW_GATE_TYPE else []
@@ -360,7 +377,7 @@ def preflight(store, config, *, gate_type="metadata_review"):
                          "source": source_bytes, "sourceDigest": source_digest, "rows": edited,
                          "genreOnly": genre_only, "cohortRows": rows, "undated": undated or [],
                          "partitioned": partitioned, "queueIds": source.input_artifact_ids,
-                         "reviewedFields": {key: list(dict.fromkeys([*edits.get(key, {}), *(['genre'] if key in override_ids else [])]))
+                         "reviewedFields": {key: list(dict.fromkeys([*(STORED_FIELDS.get(f, f) for f in edits.get(key, {})), *(['genre'] if key in override_ids else [])]))
                                             for key in set(map(str, edits)) | override_ids}})
     if not any(item["rows"] for item in prepared) and any(item["undated"] for item in prepared):
         raise ValueError("no row can be accepted: every row needs an air_date for its destination: path_id="
