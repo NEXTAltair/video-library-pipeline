@@ -135,6 +135,9 @@ def validate(routes_raw, grouping_raw):
             for work in item.get("works") or []:
                 if isinstance(work, dict):
                     _known_keys(work, WORK_KEYS, f"movie_grouping work {work.get('title')}")
+                    aliases = work.get("aliases", [])
+                    if not isinstance(aliases, list) or any(not isinstance(a, str) or not a.strip() for a in aliases):
+                        raise ConfigError(f"movie_grouping work {work.get('title')}: aliases must be a list of nonempty strings")
             _absolute_root(item.get("dest_root"), f"movie_grouping series {item.get('folder')} dest_root")
     return {"routes": len(routes), "workRoutes": len(data.get("work_routes") or []),
             "movieGrouping": grouping is not None}

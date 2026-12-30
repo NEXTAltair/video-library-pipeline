@@ -141,6 +141,14 @@ def test_misspelled_grouping_keys_are_refused(env, old, new):
         config.apply("誤字", grouping=edited(tmp, GROUPING.replace(old, new)))
 
 
+@pytest.mark.parametrize("aliases", ["", "別名", "[1]", "['']"])
+def test_malformed_work_aliases_are_refused(env, aliases):
+    config, tmp = env
+    text = GROUPING.replace("works: [作品A]", f"works:\n  - title: 作品A\n    aliases: {aliases}")
+    with pytest.raises(ConfigError, match="aliases"):
+        config.apply("別名", grouping=edited(tmp, text))
+
+
 @pytest.mark.parametrize("extra", [
     "work_routes:\n- works: [作品X]\n  dest_root: 'N:\\X'\n  layuot: by_title\n",
     "- genre: drama\n  dest_root: 'D:\\Drama'\n  layout_rules:\n  - layout: flat\n    programs: [番組]\n    program: [番組]\n",
