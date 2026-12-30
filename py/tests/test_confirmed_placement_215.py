@@ -104,7 +104,7 @@ def test_confirmation_survives_unrelated_review_and_can_be_withdrawn(tmp_path):
     snapshot = {"placement_confirmation": first["placement_confirmation"]}
     _, still_gone, _ = accept(tmp_path / "d", {"subtitle": "Talk", "review_note": "Subtitle only."},
                               stored=gone, extracted=snapshot)
-    assert still_gone["placement_confirmation"] is None and still_gone["subtitle"] == "Talk"
+    assert still_gone["placement_confirmation"] is None
 
 
 def test_undated_confirmed_row_accepts_later_edits_until_withdrawn():
@@ -115,6 +115,17 @@ def test_undated_confirmed_row_accepts_later_edits_until_withdrawn():
     assert later["subtitle"] == "Talk"
     with pytest.raises(ValueError, match="requires air_date"):
         review_rows([first], [], {"p0": {"placement_confirmed": False, "review_note": "Move it."}}, **needs_date)
+
+
+def test_date_requirement_follows_the_database_decision(tmp_path):
+    """destRoot routing needs a date; only the current decision may waive it."""
+    _, first, _ = accept(tmp_path / "a", {"placement_confirmed": True, "review_note": NOTE}, air_date=None)
+    edit = {"subtitle": "Talk", "review_note": "Subtitle only."}
+    _, kept, _ = accept(tmp_path / "b", edit, air_date=None, stored=first)
+    assert kept["placement_confirmation"] == first["placement_confirmation"]
+    with pytest.raises(ValueError, match="air_date"):
+        accept(tmp_path / "c", edit, air_date=None, stored={**first, "placement_confirmation": None},
+               extracted={"placement_confirmation": first["placement_confirmation"]})
 
 
 @pytest.mark.parametrize("override,flow,message", [

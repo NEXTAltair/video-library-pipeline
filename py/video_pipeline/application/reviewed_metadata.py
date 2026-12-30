@@ -130,6 +130,22 @@ def placement_needs_air_date(row, routes, dest_root):
     return reason in {"missing_air_date", "invalid_air_date"}
 
 
+def with_current_placement(db, rows):
+    """Judge rows by the database's placement decision, not the extraction's older copy."""
+    from db_helpers import latest_path_metadata
+    con = connect_db(str(db))
+    try:
+        current = {}
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='path_metadata'").fetchone():
+            current = {row.get("path_id"): (latest_path_metadata(con, str(row.get("path_id") or ""))[0] or {})
+                       .get("placement_confirmation") for row in rows}
+    finally:
+        con.close()
+    return [{**{k: v for k, v in row.items() if k != "placement_confirmation"},
+             **({"placement_confirmation": current[row.get("path_id")]} if current.get(row.get("path_id")) else {})}
+            for row in rows]
+
+
 def review_rows(rows, hints, row_overrides=None, *, acceptance="agent_accepted", human_confirmation=None,
                 preserve_genre_history=False, needs_air_date=None, undated=None):
     """Accept reviewed rows.
@@ -338,6 +354,7 @@ def preflight(store, config, *, gate_type="metadata_review"):
                     or body.get("program_genre_overrides")):
                 raise ValueError("metadata_partition requires relocate review, current revision, full digests, cohort and row-level review")
             review_scope = split_rows(rows, body["metadata_partition"])
+        review_scope = with_current_placement(db, review_scope)
         routes_path = run.config_snapshot.get('driveRoutes')
         if routes_path:
             from video_pipeline.domain.path_placement_rules import load_drive_routes
