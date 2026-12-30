@@ -185,6 +185,19 @@ def _write_atomic(path, raw):
         raise
 
 
+def _restore(path, raw):
+    """Put one file back without letting its failure stop the other file."""
+    try:
+        if (path.read_bytes() if path.is_file() else None) != raw:
+            if raw is None:
+                path.unlink()
+            else:
+                _write_atomic(path, raw)
+        return True
+    except OSError:
+        return False
+
+
 def _diff(old, new):
     chunks = []
     for name, key in ((ROUTES_NAME, "routes"), (GROUPING_NAME, "grouping")):
@@ -271,13 +284,11 @@ class PlacementConfig:
                 raise ConfigError("readback does not match the requested content")
             validate(readback["routes"], readback["grouping"])
             return self._record(target, previous=before, **record)
-        except BaseException:
-            _write_atomic(self.live, before["routes"])
-            if grouping_path:
-                if old_grouping is not None:
-                    _write_atomic(grouping_path, old_grouping)
-                else:
-                    grouping_path.unlink(missing_ok=True)
+        except BaseException as exc:
+            failed = [str(path) for path, raw in ((self.live, before["routes"]), (grouping_path, old_grouping))
+                      if path and not _restore(path, raw)]
+            if failed:
+                raise RuntimeError(f"{exc}; could not restore {failed}, use the newest history entry") from exc
             raise
 
     def check(self, routes=None, grouping=None):

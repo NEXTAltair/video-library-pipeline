@@ -179,6 +179,42 @@ def test_failed_history_write_restores_live_files(env, monkeypatch, action):
     assert config.live.read_text(encoding="utf-8") == ROUTES
 
 
+@pytest.mark.parametrize("stuck", ["drive_routes.yaml", "movie_grouping.yaml"])
+def test_one_unwritable_file_does_not_block_restoring_the_other(env, monkeypatch, stuck):
+    config, tmp = env
+    config.snapshot("基準")
+    real = placement_config._write_atomic
+
+    def deny(path, raw):
+        if path.parent == config.live.parent and path.name == stuck:
+            raise PermissionError("read-only")
+        real(path, raw)
+
+    monkeypatch.setattr(placement_config, "_write_atomic", deny)
+    with pytest.raises(PermissionError, match="read-only"):
+        config.apply("両方", edited(tmp, ROUTES.replace("D:\\Anime", "E:\\Anime")),
+                     edited(tmp, GROUPING.replace("作品A", "作品B"), "g.yaml"))
+    assert config.live.read_text(encoding="utf-8") == ROUTES
+    assert (config.live.parent / "movie_grouping.yaml").read_text(encoding="utf-8") == GROUPING
+
+
+def test_restore_failure_names_the_file(env, monkeypatch):
+    config, tmp = env
+    config.snapshot("基準")
+    real = placement_config._write_atomic
+
+    def once(path, raw):
+        if path == config.live and raw == ROUTES.encode("utf-8"):
+            raise PermissionError("read-only")
+        real(path, raw + b"# damaged\n" if path == config.live else raw)
+
+    monkeypatch.setattr(placement_config, "_write_atomic", once)
+    with pytest.raises(RuntimeError, match="could not restore .*drive_routes.yaml"):
+        config.apply("両方", edited(tmp, ROUTES.replace("D:\\Anime", "E:\\Anime")),
+                     edited(tmp, GROUPING.replace("作品A", "作品B"), "g.yaml"))
+    assert (config.live.parent / "movie_grouping.yaml").read_text(encoding="utf-8") == GROUPING
+
+
 def test_tampered_history_is_not_restored(env):
     config, tmp = env
     config.apply("変更", edited(tmp, ROUTES.replace("D:\\Anime", "E:\\Anime")))
