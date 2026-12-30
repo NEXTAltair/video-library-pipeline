@@ -192,6 +192,9 @@ def review_rows(rows, hints, row_overrides=None, *, acceptance="agent_accepted",
                                  f"path_id={edited.get('path_id')}")
             undated.append(edited)
             continue
+        if confirmed is None:
+            # Not reviewed here: keep the database's decision, not the extraction's copy of an older one.
+            edited.pop('placement_confirmation', None)
         # An explicit, note-backed title correction need not match the old folder.
         # Keep title contamination and unresolved review-risk checks intact.
         if edited.get("needs_review") or suspicious(edited, explicit_title_review="program_title" in row_edit):

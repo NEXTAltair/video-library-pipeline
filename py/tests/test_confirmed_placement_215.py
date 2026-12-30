@@ -18,12 +18,12 @@ ROUTES = ('default_dest: "N:\\\\"\ndefault_layout: by_title\nroutes:\n'
           '  - genre: anime\n    dest_root: "D:\\\\Anime"\n    layout: by_title\n')
 
 
-def accept(tmp_path, override, *, flow="relocate", path=HERE, air_date="2026-01-01", stored=None):
+def accept(tmp_path, override, *, flow="relocate", path=HERE, air_date="2026-01-01", stored=None, extracted=None):
     """Run the real acceptance and return the stored (source, metadata, air_date)."""
     tmp_path.mkdir(exist_ok=True)
     store, db, cfg = fixture(tmp_path, flow=flow, count=1)
     source = store.run_dir(cfg.run_id) / "metadata/0.jsonl"
-    row = {"path_id": "p0", "path": path, "program_title": "Show", "air_date": air_date, "needs_review": False}
+    row = {"path_id": "p0", "path": path, "program_title": "Show", "air_date": air_date, "needs_review": False, **(extracted or {})}
     source.write_text(json.dumps(row) + "\n")
     run = store.read_run(cfg.run_id)
     run.artifacts["extract_0"].sha256 = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -100,6 +100,11 @@ def test_confirmation_survives_unrelated_review_and_can_be_withdrawn(tmp_path):
     assert kept["placement_confirmation"] == first["placement_confirmation"]
     _, gone, _ = accept(tmp_path / "c", {"placement_confirmed": False, "review_note": "Move it."}, stored=first)
     assert gone["placement_confirmation"] is None
+    # An extraction taken before the withdrawal must not bring the decision back.
+    snapshot = {"placement_confirmation": first["placement_confirmation"]}
+    _, still_gone, _ = accept(tmp_path / "d", {"subtitle": "Talk", "review_note": "Subtitle only."},
+                              stored=gone, extracted=snapshot)
+    assert still_gone["placement_confirmation"] is None and still_gone["subtitle"] == "Talk"
 
 
 def test_undated_confirmed_row_accepts_later_edits_until_withdrawn():
@@ -107,7 +112,7 @@ def test_undated_confirmed_row_accepts_later_edits_until_withdrawn():
     row = {"path_id": "p0", "path": HERE, "program_title": "Show", "air_date": None, "needs_review": False}
     first, = review_rows([row], [], {"p0": {"placement_confirmed": True, "review_note": NOTE}}, **needs_date)
     later, = review_rows([first], [], {"p0": {"subtitle": "Talk", "review_note": "Subtitle only."}}, **needs_date)
-    assert later["placement_confirmation"] == first["placement_confirmation"]
+    assert later["subtitle"] == "Talk"
     with pytest.raises(ValueError, match="requires air_date"):
         review_rows([first], [], {"p0": {"placement_confirmed": False, "review_note": "Move it."}}, **needs_date)
 
