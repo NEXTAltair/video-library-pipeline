@@ -132,6 +132,16 @@ def test_legacy_file_paths_row_keeps_its_file_id_and_acceptance(lib, monkeypatch
     assert lib.one("SELECT needs_review FROM path_metadata WHERE path_id=?", path_id(lib, NEW))[0] == 0
 
 
+def test_next_observation_keeps_the_linked_identity(lib, monkeypatch, capsys):
+    _, fid = lib.register(OLD)
+    lib.move(OLD, NEW)
+    os.utime(lib.localize(NEW), (1_700_000_000.252, 1_700_000_000.252))  # Rounded by the other volume.
+    assert lib.sync(monkeypatch, capsys)["externalMovesLinked"] == 1
+    new = path_id(lib, NEW)
+    assert observe_file(lib.con, new, *lib.signature(NEW), "seed") == fid
+    assert lib.one("SELECT needs_review FROM path_metadata WHERE path_id=?", new)[0] == 0
+
+
 def test_hold_follows_the_recording(lib, monkeypatch, capsys):
     old, _ = lib.register(OLD)
     lib.con.execute("INSERT INTO recording_holds VALUES(?,'manual_hold','{}','now',NULL)", (old,))

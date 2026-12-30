@@ -130,6 +130,8 @@ def link_external_move(con, row, source, run_id):
     record_move(con, move, f"external:{run_id}:{src}", run_id)
     dst = con.execute("SELECT dst_path_id FROM move_receipts WHERE receipt_id=?",
                       (f"external:{run_id}:{src}",)).fetchone()[0]
+    # observe_file compares mtime text exactly, so keep what was observed here, not the old value.
+    con.execute("UPDATE path_file_state SET mtime_utc=? WHERE path_id=?", (row["mtime_utc"], dst))
     # A plugin move never touches held files, so only an external move has a hold to carry.
     columns = ",".join(r[1] for r in con.execute("PRAGMA table_info(recording_holds)") if r[1] != "path_id")
     con.execute(f"INSERT OR IGNORE INTO recording_holds(path_id,{columns}) "
