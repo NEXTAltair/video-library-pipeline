@@ -10,7 +10,7 @@ import yaml
 
 from tests.test_reviewed_metadata_application import fixture
 from tests.test_routing_inventory import Preview
-from video_pipeline.application.reviewed_metadata import apply_reviewed_metadata
+from video_pipeline.application.reviewed_metadata import apply_reviewed_metadata, review_rows
 
 HERE = r"B:\Library\Show\Show talk.mp4"
 NOTE = "Related programme kept beside its series."
@@ -100,6 +100,16 @@ def test_confirmation_survives_unrelated_review_and_can_be_withdrawn(tmp_path):
     assert kept["placement_confirmation"] == first["placement_confirmation"]
     _, gone, _ = accept(tmp_path / "c", {"placement_confirmed": False, "review_note": "Move it."}, stored=first)
     assert gone["placement_confirmation"] is None
+
+
+def test_undated_confirmed_row_accepts_later_edits_until_withdrawn():
+    needs_date = dict(acceptance="agent_accepted", needs_air_date=lambda _row: True)
+    row = {"path_id": "p0", "path": HERE, "program_title": "Show", "air_date": None, "needs_review": False}
+    first, = review_rows([row], [], {"p0": {"placement_confirmed": True, "review_note": NOTE}}, **needs_date)
+    later, = review_rows([first], [], {"p0": {"subtitle": "Talk", "review_note": "Subtitle only."}}, **needs_date)
+    assert later["placement_confirmation"] == first["placement_confirmation"]
+    with pytest.raises(ValueError, match="requires air_date"):
+        review_rows([first], [], {"p0": {"placement_confirmed": False, "review_note": "Move it."}}, **needs_date)
 
 
 @pytest.mark.parametrize("override,flow,message", [

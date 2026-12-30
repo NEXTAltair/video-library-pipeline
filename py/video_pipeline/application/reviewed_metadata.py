@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 
 from video_pipeline.application.metadata_partition import bind_queue, split_rows
-from video_pipeline.domain.review_provenance import acceptance_provenance, placement_confirmation
+from video_pipeline.domain.review_provenance import acceptance_provenance, confirmed_placement, placement_confirmation
 from backup_mediaops_db import backup_db
 from export_program_yaml import by_program_group_from_path, lower_compact, looks_swallowed_program_title
 from mediaops_schema import begin_immediate, connect_db, create_schema_if_needed
@@ -185,7 +185,8 @@ def review_rows(rows, hints, row_overrides=None, *, acceptance="agent_accepted",
         if not edited.get("program_title"):
             raise ValueError("reviewed metadata requires title")
         # A confirmed placement needs no destination, so it needs no date for one.
-        if not edited.get("air_date") and not confirmed and (needs_air_date is None or needs_air_date(edited)):
+        placed = confirmed_placement(edited, edited.get("path"))
+        if not edited.get("air_date") and not placed and (needs_air_date is None or needs_air_date(edited)):
             if undated is None:
                 raise ValueError("reviewed metadata requires air_date for this destination: "
                                  f"path_id={edited.get('path_id')}")
