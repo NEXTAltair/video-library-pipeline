@@ -51,6 +51,9 @@ def _registered_by_size(con, sizes):
     # A location without state is still current only if no recording was moved or replaced away.
     departed = {r[0] for r in con.execute("SELECT src_path_id FROM move_receipts")}
     departed.update(r[0] for r in con.execute("SELECT path_id FROM file_paths WHERE is_current=0"))
+    # Moves recorded before receipts existed survive only as events.
+    departed.update(r[0] for r in con.execute(
+        "SELECT src_path_id FROM events WHERE kind='move' AND ok=1 AND src_path_id IS NOT NULL"))
     observed = {r[0]: (None, r[1], r[2]) for r in con.execute(
         "SELECT path_id,size_bytes,mtime_utc FROM observations ORDER BY rowid")}
     result = {}

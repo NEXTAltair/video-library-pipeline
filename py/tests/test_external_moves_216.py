@@ -206,6 +206,18 @@ def test_location_vacated_by_a_plugin_move_is_not_a_candidate(lib, monkeypatch, 
     assert lib.one("SELECT file_id FROM path_file_state WHERE path_id=?", path_id(lib, NEW))[0] == fid
 
 
+def test_location_vacated_before_receipts_existed_is_not_a_candidate(lib, monkeypatch, capsys):
+    _, fid = lib.register(OLD)
+    ancient = r"B:\Ancient\Show one.mp4"
+    lib.write(ancient)
+    pid, _ = lib.register(ancient, state=False)
+    os.unlink(lib.localize(ancient))
+    lib.con.execute("INSERT INTO events(run_id,ts,kind,src_path_id,ok) VALUES('seed','now','move',?,1)", (pid,))
+    lib.move(OLD, NEW)
+    assert lib.sync(monkeypatch, capsys)["externalMovesLinked"] == 1
+    assert lib.one("SELECT file_id FROM path_file_state WHERE path_id=?", path_id(lib, NEW))[0] == fid
+
+
 def test_unverifiable_names_and_errors_are_unknown(tmp_path):
     (tmp_path / "x").write_text("mounted")
     root = lambda path: str(tmp_path / path[3:])
