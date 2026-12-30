@@ -136,3 +136,11 @@ def test_date_requirement_follows_the_database_decision(tmp_path):
 def test_invalid_confirmation_is_rejected(tmp_path, override, flow, message):
     with pytest.raises(ValueError, match=message):
         accept(tmp_path / "a", override, flow=flow)
+
+
+def test_malformed_overrides_keep_their_own_error(tmp_path):
+    store, _, cfg = fixture(tmp_path, count=1)
+    draft = Path(cfg.review_yaml_paths[0])
+    draft.write_text(yaml.safe_dump({**yaml.safe_load(draft.read_text()), "row_overrides": ["p0"]}))
+    with pytest.raises(ValueError, match="path_id mapping"):
+        apply_reviewed_metadata(store, cfg)

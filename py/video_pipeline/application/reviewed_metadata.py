@@ -367,7 +367,7 @@ def preflight(store, config, *, gate_type="metadata_review"):
         if genre_only and (body['hints'] or row_edits):
             raise ValueError('program genre review cannot be combined with identity/row edits')
         edits = program_edits or row_edits
-        if run.flow != "relocate" and any("placement_confirmed" in fields for fields in edits.values()
+        if run.flow != "relocate" and isinstance(edits, dict) and any("placement_confirmed" in fields for fields in edits.values()
                                           if isinstance(fields, dict)):
             raise ValueError("placement_confirmed applies only to a relocate review")
         # An explicit partition already names every accepted row, and placed rows
