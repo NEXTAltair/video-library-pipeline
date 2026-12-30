@@ -22,6 +22,7 @@ This skill is the V2 orchestrator for `video-library-pipeline`.
 - For review-required actions, establish approval using the Continuation and Authorization Contract below. A matching earlier approval remains valid; the review flag does not require another confirmation on every turn or regenerated plan.
 - If `nextActions` returns `complete_empty_plan` with `requiresHumanInput: false`, call the exact `video_pipeline_resume` params directly. It only completes a checksum-verified sourceRoot plan whose recorded count is zero and whose JSONL contains no operations.
 - If `nextActions` returns `register_unregistered` with `requiresHumanInput: false`, call the exact resume params directly. This action only registers missing paths/observations/events; it uses the non-moving registration mode and then reruns dry-run so the new files enter metadata preparation.
+- Registration also takes in files moved by hand. When name, size and mtime match exactly one registered recording whose old location is verifiably empty, the file keeps its file_id, accepted metadata, holds and history (`external_moves_linked`). Anything less certain is not merged: it is registered as a new file, enters metadata review, and `external_move_ambiguous` lists the candidates to compare.
 
 ## Continuation and Authorization Contract
 

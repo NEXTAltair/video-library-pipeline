@@ -1064,3 +1064,26 @@ def test_relocate_missing_genre_counter_routes_to_metadata_preparation(tmp_path)
     payload = harness.dry_run().to_dict()
     assert payload["phase"] == "review_required"
     assert payload["nextActions"][0]["action"] == "prepare_relocate_metadata"
+
+
+def test_registration_reports_external_moves_on_the_run(tmp_path) -> None:
+    harness = RelocateWorkflowHarness(tmp_path, run_id="run_external_moves", scenario="unregistered")
+    params = harness.dry_run().to_dict()["nextActions"][0]["params"]
+    original_runner = harness.python_runner
+
+    def runner(script, args, cwd=None):
+        payload = json.loads(original_runner(script, args, cwd))
+        if "--register-unregistered-only" in args:
+            payload.update(externalMovesLinked=1, externalMoves=[{"path": "new"}],
+                           externalMoveReviewCount=1, externalMoveReviews=[{"path": "maybe"}])
+        return json.dumps(payload)
+
+    harness.python_runner = runner
+    harness.scenario = "metadata_gap"
+    result = harness.service().resume(
+        RelocateApplyConfig(windows_ops_root=harness.cfg.windows_ops_root, run_id=params["runId"]),
+        action=params["resumeAction"],
+    ).to_dict()
+    codes = {d["code"]: d for d in result["diagnostics"]}
+    assert codes["external_moves_linked"]["details"]["files"] == [{"path": "new"}]
+    assert codes["external_move_ambiguous"]["severity"] == "warning"
