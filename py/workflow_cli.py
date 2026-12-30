@@ -13,6 +13,7 @@ from video_pipeline.platform.resources import default_program_aliases
 from run_metadata_batches_promptv1 import HintLoadFailure, _load_hints_with_status
 from video_pipeline.platform.pathscan_common import windows_to_wsl_path
 from video_pipeline.workflows.relocate import metadata_reextract_action, subset_plan_actions, planned_metadata_action, available_planned_metadata_action, planned_metadata_retry_action, placed_metadata_actions
+from video_pipeline.workflows.compact_response import compact_response
 from video_pipeline.workflows import accepted_replan, apply_worker, chunked_apply, expired_plan, idle_runs
 from video_pipeline.workflows import (
     NextAction,
@@ -339,7 +340,25 @@ def _with_current_next_actions(store: WorkflowStore, payload: dict[str, Any]) ->
     return payload
 
 
+def _compacted(store: WorkflowStore, payload: dict[str, Any], before: dict[str, Any] | None) -> dict[str, Any]:
+    """Shorten the response only; a completed action must never look failed because of this."""
+    try:
+        return compact_response(payload, before, store.read_run(str(payload["runId"])).to_dict())
+    except Exception:
+        return payload
+
+
 def _cmd_start(args: argparse.Namespace) -> dict[str, Any]:
+    return _compacted(_store(args.windows_ops_root), _start(args), None)
+
+
+def _cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
+    store = _store(args.windows_ops_root)
+    before = store.read_run(args.run_id).to_dict()
+    return _compacted(store, _resume(args), before)
+
+
+def _start(args: argparse.Namespace) -> dict[str, Any]:
     if args.flow == "source_root":
         result = SourceRootWorkflowService().dry_run(
             SourceRootDryRunConfig(
@@ -384,7 +403,7 @@ def _cmd_start(args: argparse.Namespace) -> dict[str, Any]:
     raise ValueError(f"unsupported flow: {args.flow}")
 
 
-def _cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
+def _resume(args: argparse.Namespace) -> dict[str, Any]:
     store = _store(args.windows_ops_root)
     run = store.read_run(args.run_id)
     action = args.action or None

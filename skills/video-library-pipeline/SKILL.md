@@ -165,6 +165,10 @@ Report playable/ingested, playable but awaiting intake, retryable failure, parti
    - `gates`
    - `nextActions` / `followUpToolCalls`
    - `diagnostics`
+   Start/resume list only the artifacts, gates, and diagnostics that the call added or changed
+   (open gates are always listed), with counts instead of ID arrays. Get a full artifact record
+   from `video_pipeline_inspect_artifact`; get every gate and recorded diagnostic from
+   `video_pipeline_status` with `runId` and `includeArtifacts: true`.
 3. If a human review gate is present, inspect the referenced artifact. If filename/date conflicts return `reextract_relocate_metadata` with `requiresHumanInput:false`, execute its exact params, inspect the replacement artifacts, and verify the conflicts are resolved. Do not approve the gate as part of repair. Summarize the finished review and genuine unresolved decisions in chat; do not require the user to open files.
 4. If `complete_empty_plan` or `register_unregistered` is returned with `requiresHumanInput: false`, call its exact resume params and verify the run advances.
 5. Resolve approval through the shared contract and call `video_pipeline_resume` only with exact params from the current `followUpToolCalls[].params` or `nextActions[].params`.
