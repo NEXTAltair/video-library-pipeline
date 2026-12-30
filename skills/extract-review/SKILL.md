@@ -116,7 +116,8 @@ commented accepts that row with `genre: null`, so check its destination first.
 The key must belong to this exact review cohort. Allowed values are content
 metadata only: `program_title`, `air_date`, `episode_no`, `subtitle`, `genre`,
 `franchise`, `broadcaster`, `channel`, `epg_genres`, `epg_genre`,
-`epg_description`, `needs_review`, `needs_review_reason`, and `review_note`.
+`epg_description`, `needs_review`, `needs_review_reason`, `review_note`, and, in
+a relocate review, `placement_confirmed`.
 Every override requires a nonempty `review_note`. Explicit row titles take
 precedence over alias hints. Leave uncertain rows unresolved; clearing a flag is
 not evidence. The existing contract and suspicious-title checks still apply.
@@ -124,6 +125,17 @@ Never edit the extraction JSONL, IDs, source paths, cohort, or destinations.
 Acceptance freezes the reviewed rows and updates metadata through the same
 backup/transaction/replay path as alias review. Genre metadata may be corrected;
 changing the destination taxonomy remains outside this gate.
+
+### Recordings that belong where they are
+
+For a relocate review, set `placement_confirmed: true` with a `review_note` giving
+the reason when a recording is deliberately kept at its current path: a related
+programme inside a series folder, or a category with no genre route. Leave its
+genre empty rather than inventing one. Later plans report it as `already_correct`
+with `placement: confirmed` and the note, and neither move nor queue it. The
+decision covers only that exact path; it lapses if the file is moved elsewhere.
+To withdraw it, accept `placement_confirmed: false` through the placed metadata
+review (`review_placed_metadata`).
 
 ### Unknown broadcast dates
 

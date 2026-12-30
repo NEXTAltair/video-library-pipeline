@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from video_pipeline.domain.review_provenance import is_agent_accepted_metadata
+from video_pipeline.domain.review_provenance import confirmed_placement, is_agent_accepted_metadata
 from db_helpers import latest_path_metadata, metadata_source_flags
 from broadcast_frame_titles import reviewed_title_conflicts_with_filename
 from video_pipeline.domain.series_order import parse_series_order
@@ -481,6 +481,18 @@ def main() -> int:
 
             is_human_reviewed, is_llm = metadata_source_flags(md, md_source)
             is_review_accepted = is_human_reviewed or is_agent_accepted_metadata(md_source, md)
+
+            # A reviewer already decided this file belongs here (#215): no route, genre
+            # or title check may turn that back into a move or a review.
+            confirmed = confirmed_placement(md, sf.win_path) if is_review_accepted and not md.get("needs_review") else None
+            if confirmed:
+                already_correct += 1
+                rows_for_plan.append({"path_id": path_id, "src": sf.win_path, "dst": sf.win_path,
+                                      "status": "skipped", "reason": "already_correct",
+                                      "placement": "confirmed", "placement_note": confirmed.get("note"),
+                                      "program_title": md.get("program_title"),
+                                      "air_date": md.get("air_date"), "ts": ts_row})
+                continue
 
             recording_base = series_order.rest if series_order else strip_suffix(str(sf.name or ""))
             canonical = _match_from_known_programs(recording_base, None, alias_hints)
