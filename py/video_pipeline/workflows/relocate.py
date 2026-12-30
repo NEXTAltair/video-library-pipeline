@@ -1726,6 +1726,19 @@ class RelocateWorkflowService:
                     details={"runId": run_id, "summary": summary},
                 ),
             )
+        linked = int(summary.get("externalMovesLinked") or 0)
+        ambiguous = int(summary.get("externalMoveReviewCount") or 0)
+        if linked:
+            self._persist_diagnostic(store, run_id, Diagnostic(
+                code="external_moves_linked", severity=DiagnosticSeverity.INFO,
+                message=f"{linked} externally moved recording(s) kept their identity and accepted metadata",
+                details={"count": linked, "files": summary.get("externalMoves") or []}))
+        if ambiguous:
+            self._persist_diagnostic(store, run_id, Diagnostic(
+                code="external_move_ambiguous", severity=DiagnosticSeverity.WARNING,
+                message=f"{ambiguous} file(s) may be moved recordings but were not merged; "
+                        "compare the listed candidates while reviewing their metadata",
+                details={"count": ambiguous, "files": summary.get("externalMoveReviews") or []}))
         return self._dry_run_existing(
             run_id,
             cfg,

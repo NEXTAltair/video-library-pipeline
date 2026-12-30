@@ -13,6 +13,7 @@ Status: accepted (v0.3.0)
 - 移動計画から衝突・更新中・保留対象を除外し、理由を別artifactへ保存する。振り分け先が変わっても保留は解除しない。
 - Windows側でapply直前のサイズ/更新日時を確認し、移動先の上書きを禁止する。成功receiptをflushし、DB反映をreceipt単位で冪等にする。
 - 中断後は記録済み成功分をDBへ反映する。未記録の操作を同名ファイルから推定しない。記録が不完全なら確認が必要な状態として停止する。
+- 例外として、プラグイン外で移動されたファイルは登録時に引き継ぐ (#216)。名前・サイズ・更新日時がすべて一致する登録済みの場所が1つだけで、その場所にファイルがないと確認でき、該当する未登録ファイルも1つだけの場合に限る。ドライブに届かない場合や一意に決まらない場合は統合せず、候補を示してレビューへ回す。削除や重複の根拠には使わない。
 - `run.json`は一時ファイル・fsync・置換で保存する。ステータス表示limitと全runのレビューゲート集計を分離する。
 - 作品名をフランチャイズ総称へ短縮しない。辞書・ルールの処理をAIモデルによる抽出と記録しない。
 - 過去の参照切れを整理する場合、元レコードの全フィールドを隔離保存し、復元可能性を検証する。推測した場所を挿入しない。
@@ -31,6 +32,7 @@ Status: accepted (v0.3.0)
 
 - `py/daily_cli.py`
 - `py/video_pipeline/db/file_identity.py`
+- `py/video_pipeline/db/external_moves.py`
 - `py/video_pipeline/domain/move_preflight.py`
 - `py/video_pipeline/workflows/source_root.py`
 - `assets/windows-scripts/apply_move_plan.ps1`

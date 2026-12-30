@@ -58,6 +58,8 @@ from video_pipeline.domain.relocate_probe import inspect_windows_moves
 from video_pipeline.domain.companion_bundle import capture_bundle, parent_move_succeeded, companion_paths
 from video_pipeline.workflows.relocate_metadata_scope import check_output, physical_paths
 from video_pipeline.platform.resources import default_program_aliases
+from video_pipeline.db.external_moves import find_external_moves, link_external_move, location_state
+from video_pipeline.db.file_identity import ensure_identity_schema
 
 MAX_SUMMARY_AUTOREGISTER_FILES = 100
 
@@ -351,6 +353,8 @@ def main() -> int:
     auto_registered_paths = 0
     auto_registered_observations = 0
     auto_registered_files_committed: list[dict[str, Any]] = []
+    external_moves_linked: list[dict[str, Any]] = []
+    external_move_reviews: list[dict[str, Any]] = []
     errors: list[str] = list(scan_errors)
     selected_files = 0
     held_skipped = 0
@@ -684,6 +688,16 @@ def main() -> int:
                 prereg_auto_registered_paths = 0
                 prereg_auto_registered_observations = 0
                 prereg_auto_registered_files: list[dict[str, Any]] = []
+                prereg_linked: list[dict[str, Any]] = []
+                ensure_identity_schema(con)
+                con.commit()
+                links, move_reviews = find_external_moves(
+                    con, rows_for_autoreg,
+                    unregistered=[{"path": sf.win_path, "size_bytes": int(sf.size or 0), "mtime_utc": sf.mtime_utc}
+                                  for sf in scanned if normalize_win_for_id(sf.win_path) not in path_rows],
+                    scanned_paths=[sf.win_path for sf in scanned],
+                    probe=location_state,
+                )
                 begin_immediate(con)
                 con.execute(
                     """
@@ -703,6 +717,15 @@ def main() -> int:
                 for row in rows_for_autoreg:
                     pid = str(row["path_id"])
                     pth = str(row["path"])
+                    source = links.get(pth)
+                    if source:
+                        pid = link_external_move(con, row, source, prereg_run_id)
+                        prereg_linked.append({"path_id": pid, "path": pth, "previousPathId": source["path_id"],
+                                              "previousPath": source["path"]})
+                        con.execute("INSERT INTO observations (run_id, path_id, size_bytes, mtime_utc, type, name_flags) "
+                                    "VALUES (?, ?, ?, ?, ?, NULL)",
+                                    (prereg_run_id, pid, int(row["size_bytes"]), row["mtime_utc"], row["type"]))
+                        continue
                     con.execute(
                         """
                         INSERT INTO paths (path_id, path, drive, dir, name, ext, created_at, updated_at)
@@ -758,7 +781,8 @@ def main() -> int:
                             "relocate_register",
                             pid,
                             None,
-                            safe_json({"path": pth, "op": "register_missing_path_for_relocate"}),
+                            safe_json({"path": pth, "op": "register_missing_path_for_relocate",
+                                       **({"externalMoveReview": move_reviews[pth]} if pth in move_reviews else {})}),
                             1,
                             None,
                         ),
@@ -777,6 +801,16 @@ def main() -> int:
                 auto_registered_paths += prereg_auto_registered_paths
                 auto_registered_observations += prereg_auto_registered_observations
                 auto_registered_files_committed.extend(prereg_auto_registered_files)
+                external_moves_linked.extend(prereg_linked)
+                external_move_reviews.extend(move_reviews.values())
+                # Linked files keep their accepted metadata; only a file that never had any stays queued.
+                linked_ids = {row["path"]: row["path_id"] for row in prereg_linked}
+                queue_candidates[:] = [
+                    {**row, "path_id": linked_ids[row["path"]]} if row["path"] in linked_ids else row
+                    for row in queue_candidates
+                    if row["path"] not in linked_ids or not con.execute(
+                        "SELECT 1 FROM path_metadata WHERE path_id=?", (linked_ids[row["path"]],)).fetchone()
+                ]
             except Exception as e:
                 con.rollback()
                 errors.append(f"relocate auto-register failed: {e}")
@@ -1056,6 +1090,10 @@ def main() -> int:
             "dbUpdatedPaths": db_updated_paths if args.apply else 0,
             "alreadyCorrect": already_correct,
             "unregisteredSkipped": unregistered_skipped,
+            "externalMovesLinked": len(external_moves_linked),
+            "externalMoves": external_moves_linked[:MAX_SUMMARY_AUTOREGISTER_FILES],
+            "externalMoveReviewCount": len(external_move_reviews),
+            "externalMoveReviews": external_move_reviews[:MAX_SUMMARY_AUTOREGISTER_FILES],
             "autoRegisteredPaths": auto_registered_paths if should_register_unregistered else 0,
             "autoRegisteredObservations": auto_registered_observations if should_register_unregistered else 0,
             "autoRegisteredFiles": auto_registered_files_out if should_register_unregistered else [],
