@@ -5,7 +5,11 @@ default_layout: by_program_year_month
 # movie_grouping_path: movie_grouping.example.yaml
 # Optional exact-work storage override, independent of genre/movie framing.
 # work_routes:
-#   - works: [Example Work]
+#   - works:
+#       - Example Work
+#       # Optional: keep using an existing folder whose name differs from the title.
+#       - title: Another Work
+#         folder: "#02_Another"
 #     dest_root: "C:\\VideoLibrary\\Example Series"
 #     layout: by_title
 routes:
