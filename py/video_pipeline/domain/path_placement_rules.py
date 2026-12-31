@@ -230,14 +230,31 @@ class WorkRoute(DriveRoute):
             raise ValueError("work route must be a mapping")
         works = data.get("works")
         root = data.get("dest_root")
-        if not isinstance(works, list) or not works or any(not isinstance(w, str) or not w.strip() for w in works):
+        if not isinstance(works, list) or not works:
             raise ValueError("work route requires a nonempty list of work titles")
+        titles, folders = [], {}
+        for work in works:
+            title, folder = (work.get("title"), work.get("folder")) if isinstance(work, dict) else (work, None)
+            if not isinstance(title, str) or not title.strip():
+                raise ValueError("work route requires a nonempty list of work titles")
+            title = title.strip()
+            if isinstance(work, dict):
+                if set(work) - {"title", "folder"}:
+                    raise ValueError("work route entry accepts only title and folder: " + title)
+                # An existing folder is used verbatim, so it must already be one safe component.
+                if folder is not None:
+                    if (not isinstance(folder, str) or not folder.strip() or folder != folder.strip()
+                            or folder.endswith(".") or re.search(r'[<>:"/\\|?*\x00-\x1f]', folder)):
+                        raise ValueError("work route folder must be one safe path component: " + str(folder))
+                    folders[title] = folder
+            titles.append(title)
         if not isinstance(root, str) or not PureWindowsPath(root).is_absolute() or ".." in PureWindowsPath(root).parts:
             raise ValueError("work route requires an absolute Windows dest_root")
         if data.get("layout", "by_title") != "by_title":
             raise ValueError("work route layout must be by_title")
         super().__init__({**data, "layout": "by_title"})
-        self.works = tuple(w.strip() for w in works)
+        self.works = tuple(titles)
+        self.folders = folders
         self.root = PureWindowsPath(root)
 
 
@@ -457,7 +474,8 @@ def build_routed_dest_path(
     work_match = routes.resolve_work(str(md["program_title"]))
     if work_match and reason != "genre_override":
         work_route, declared_title = work_match
-        dst = work_route.root / safe_dir_name(declared_title, maxlen=80) / filename
+        folder = work_route.folders.get(declared_title) or safe_dir_name(declared_title, maxlen=80)
+        dst = work_route.root / folder / filename
         return str(dst), genre, None
     explicit_genre = str(md.get("genre") or "").casefold()
     non_movie = bool(explicit_genre and explicit_genre not in ("movie", "映画"))
